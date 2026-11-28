@@ -43,7 +43,11 @@
         @keyframes slideUp{from{transform:translateY(100%);opacity:0;}to{transform:translateY(0);opacity:1;}}
         @keyframes toastIn{from{opacity:0;transform:translateX(-50%) translateY(-10px);}to{opacity:1;transform:translateX(-50%) translateY(0);}}
         @keyframes spin{to{transform:rotate(360deg);}}
+        @keyframes cardPop{0%{opacity:0;transform:translateY(22px) scale(0.97);}60%{opacity:1;transform:translateY(-4px) scale(1.01);}100%{opacity:1;transform:translateY(0) scale(1);}}
+        @keyframes glowBorder{0%,100%{box-shadow:0 0 0 0 rgba(201,162,75,0);}50%{box-shadow:0 0 0 2px rgba(201,162,75,0.5),0 4px 20px rgba(201,162,75,0.15);}}
         .anim-up{animation:fadeUp 0.4s cubic-bezier(0.16,1,0.3,1) both;}
+        .card-new{animation:cardPop 0.5s cubic-bezier(0.16,1,0.3,1) both,glowBorder 1.4s ease 0.3s;}
+        .card-new .dot-new-pulse{animation:glowBorder 1s ease infinite;}
         .anim-in{animation:fadeIn 0.3s ease both;}
         .anim-scale{animation:scaleIn 0.35s cubic-bezier(0.16,1,0.3,1) both;}
         .delay-1{animation-delay:.05s}.delay-2{animation-delay:.1s}.delay-3{animation-delay:.15s}.delay-4{animation-delay:.2s}
@@ -196,6 +200,7 @@ const App = () => {
   const [qty,setQty]=useState(1);
   const [isGen,setIsGen]=useState(false);
   const [isGenHist,setIsGenHist]=useState(false);
+  const [lastCaseId,setLastCaseId]=useState(null);
   const [search,setSearch]=useState('');
   const [histFilter,setHistFilter]=useState('');
   const [billClient,setBillClient]=useState('');
@@ -306,8 +311,9 @@ const App = () => {
     const f=e.target,cid=f.client.value,ty=f.type?.value,tit=f.title.value.trim(),notes=f.notes?.value.trim()||'';
     if(!cid||!ty||!tit) return;
     const sv=services[ty];
+    const newId=Date.now();
     setCases(prev=>[{
-      id:Date.now(),clientId:cid,
+      id:newId,clientId:cid,
       clientName:clients.find(c=>c.id===cid)?.name||'',
       title:tit,notes,typeKey:ty,typeLabel:sv.label,
       quantity:qty,price:sv.price*qty,
@@ -315,7 +321,9 @@ const App = () => {
       fullDate:new Date().toISOString(),billed:false
     },...prev]);
     setClients(prev=>prev.map(c=>c.id===cid?{...c,caseCounter:c.caseCounter+1}:c));
-    setQty(1); setNewCaseClient(''); showToast('Caso registrado ✓'); setTab('home');
+    setQty(1); setNewCaseClient(''); showToast('Caso registrado ✓');
+    setLastCaseId(newId); setTab('home');
+    setTimeout(()=>setLastCaseId(null),2200);
   };
 
   const deleteCase=id=>setConfirm({msg:'¿Eliminar este caso?',onConfirm:()=>{setCases(prev=>prev.filter(c=>c.id!==id));setConfirm(null);showToast('Eliminado');}});
@@ -836,17 +844,25 @@ const App = () => {
               </div>
               {cases.length===0&&<div className="card" style={{padding:28,textAlign:'center'}}><p style={{color:'var(--text-muted)',fontSize:13}}>Sin casos registrados</p></div>}
               <div style={{display:'flex',flexDirection:'column',gap:8}}>
-                {cases.slice(0,4).map(c=>(
-                  <div key={c.id} className="card" style={{padding:'13px 16px',display:'flex',alignItems:'center',gap:12}}>
+                {cases.slice(0,4).map(c=>{
+                  const isNew=c.id===lastCaseId;
+                  return (
+                  <div key={c.id} className={`card${isNew?' card-new':''}`}
+                    style={{padding:'13px 16px',display:'flex',alignItems:'center',gap:12,
+                      borderColor:isNew?'var(--gold)':undefined,
+                      transition:'border-color 0.6s ease'}}>
                     <div className={c.billed?'dot-paid':'dot-pending'}/>
                     <div style={{flex:1,minWidth:0}}>
                       <p style={{fontWeight:600,fontSize:13,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{c.title}</p>
                       <p style={{fontSize:10,color:'var(--text-muted)',marginTop:1}}>{c.clientName} · {c.typeLabel}</p>
                       {c.notes&&<p style={{fontSize:10,color:'var(--text-muted)',marginTop:1,fontStyle:'italic',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>"{c.notes}"</p>}
                     </div>
-                    <p style={{fontFamily:'Montserrat',fontSize:16,fontWeight:600,color:'var(--gold)',flexShrink:0}}>${c.price}</p>
+                    <div style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:2}}>
+                      <p style={{fontFamily:'Montserrat',fontSize:16,fontWeight:600,color:'var(--gold)',flexShrink:0}}>${c.price}</p>
+                      {isNew&&<span style={{fontSize:9,fontWeight:700,letterSpacing:'0.1em',color:'var(--gold)',opacity:0.8,textTransform:'uppercase'}}>Nuevo</span>}
+                    </div>
                   </div>
-                ))}
+                );})}
               </div>
             </div>
           </div>
