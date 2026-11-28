@@ -98,7 +98,7 @@ window.onerror=function(msg,src,line,col,err){
 };
 </script>
 <script type="text/babel" data-presets="react">
-const { useState, useEffect, useMemo } = React;
+const { useState, useEffect, useMemo, useRef } = React;
 
 const SVG = {
   Home:<><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></>,
@@ -195,6 +195,7 @@ const App = () => {
   const [confirm,setConfirm]=useState(null);
   const [qty,setQty]=useState(1);
   const [isGen,setIsGen]=useState(false);
+  const [isGenHist,setIsGenHist]=useState(false);
   const [search,setSearch]=useState('');
   const [histFilter,setHistFilter]=useState('');
   const [billClient,setBillClient]=useState('');
@@ -203,6 +204,8 @@ const App = () => {
   const [editService,setEditService]=useState(null);
   const [editClient,setEditClient]=useState(null);
   const [editCase,setEditCase]=useState(null);
+  const [newCaseClient,setNewCaseClient]=useState('');
+  const [statsMonth,setStatsMonth]=useState(()=>{const n=new Date();return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}`;});
 
   const [clients,setClients]=useState(()=>JSON.parse(localStorage.getItem('studio_clients'))||[{id:'1',name:'Clínica Dental Pro',caseCounter:0}]);
   const [cases,setCases]=useState(()=>JSON.parse(localStorage.getItem('studio_cases'))||[]);
@@ -253,6 +256,51 @@ const App = () => {
     prev.size===allBillingItems.length ? new Set() : new Set(allBillingItems.map(c=>c.id))
   );
 
+  // Auto-referencia: siguiente número de caso para la clínica seleccionada
+  const nextCaseRef=useMemo(()=>{
+    if(!newCaseClient) return '';
+    const clientCases=cases.filter(c=>c.clientId===newCaseClient);
+    return `Caso ${clientCases.length+1}`;
+  },[newCaseClient,cases]);
+
+  // Estadísticas mensuales
+  const monthlyStats=useMemo(()=>{
+    const [y,m]=statsMonth.split('-').map(Number);
+    const filtered=cases.filter(c=>{
+      const d=new Date(c.fullDate);
+      return d.getFullYear()===y&&d.getMonth()+1===m;
+    });
+    // Agrupar por clínica
+    const byClient={};
+    filtered.forEach(c=>{
+      if(!byClient[c.clientId]) byClient[c.clientId]={name:c.clientName,total:0,count:0,billed:0};
+      byClient[c.clientId].total+=c.price;
+      byClient[c.clientId].count+=1;
+      if(c.billed) byClient[c.clientId].billed+=c.price;
+    });
+    // Últimos 6 meses para gráfica
+    const months=[];
+    for(let i=5;i>=0;i--){
+      const d=new Date(y,m-1-i,1);
+      const my=d.getFullYear(),mm=d.getMonth();
+      const mc=cases.filter(c=>{const cd=new Date(c.fullDate);return cd.getFullYear()===my&&cd.getMonth()===mm;});
+      months.push({
+        label:d.toLocaleString('es-ES',{month:'short'}),
+        total:mc.reduce((a,c)=>a+c.price,0),
+        count:mc.length
+      });
+    }
+    return {
+      filtered,
+      total:filtered.reduce((a,c)=>a+c.price,0),
+      billed:filtered.filter(c=>c.billed).reduce((a,c)=>a+c.price,0),
+      pending:filtered.filter(c=>!c.billed).reduce((a,c)=>a+c.price,0),
+      count:filtered.length,
+      byClient:Object.values(byClient),
+      months
+    };
+  },[cases,statsMonth]);
+
   const handleSaveCase=e=>{
     e.preventDefault();
     const f=e.target,cid=f.client.value,ty=f.type?.value,tit=f.title.value.trim(),notes=f.notes?.value.trim()||'';
@@ -267,7 +315,7 @@ const App = () => {
       fullDate:new Date().toISOString(),billed:false
     },...prev]);
     setClients(prev=>prev.map(c=>c.id===cid?{...c,caseCounter:c.caseCounter+1}:c));
-    setQty(1); showToast('Caso registrado ✓'); setTab('home');
+    setQty(1); setNewCaseClient(''); showToast('Caso registrado ✓'); setTab('home');
   };
 
   const deleteCase=id=>setConfirm({msg:'¿Eliminar este caso?',onConfirm:()=>{setCases(prev=>prev.filter(c=>c.id!==id));setConfirm(null);showToast('Eliminado');}});
@@ -481,6 +529,103 @@ const App = () => {
     const a=document.createElement('a');
     a.href=url;a.download=`Backup_StudioElite_${new Date().toLocaleDateString('es-ES').replace(/\//g,'-')}.json`;
     a.click();showToast('Backup descargado');
+  };
+
+  const generateHistoryPDF=async(filterClientId='',filterMonth='')=>{
+    setIsGenHist(true);
+    try {
+      const {jsPDF}=window.jspdf;
+      const doc=new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+      const BG=[0,0,0],GOLD=[201,162,75],WHITE=[237,234,227],MUTED=[168,165,156],SURF=[21,21,24],DIM=[100,100,100];
+
+      let list=[...cases].sort((a,b)=>new Date(b.fullDate)-new Date(a.fullDate));
+      if(filterClientId) list=list.filter(c=>c.clientId===filterClientId);
+      if(filterMonth){
+        const [fy,fm]=filterMonth.split('-').map(Number);
+        list=list.filter(c=>{const d=new Date(c.fullDate);return d.getFullYear()===fy&&d.getMonth()+1===fm;});
+      }
+
+      const fillBG=()=>{doc.setFillColor(...BG);doc.rect(0,0,210,297,'F');};
+      fillBG();
+
+      // Header
+      doc.setFillColor(...SURF);doc.rect(0,0,210,46,'F');
+      doc.setFont('helvetica','bold');doc.setFontSize(18);doc.setTextColor(...GOLD);
+      doc.text(labInfo.name.toUpperCase(),15,20);
+      doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(...MUTED);
+      const info=[labInfo.address,labInfo.phone?`Tel: ${labInfo.phone}`:null].filter(Boolean).join('  •  ');
+      if(info) doc.text(info,15,27);
+      doc.setDrawColor(...GOLD);doc.setLineWidth(0.4);doc.line(15,33,195,33);
+      doc.setFontSize(8);doc.setTextColor(...MUTED);
+      doc.text('HISTORIAL COMPLETO DE CASOS',15,40);
+      doc.text(`Emisión: ${new Date().toLocaleDateString('es-ES')}  •  Total casos: ${list.length}`,195,40,{align:'right'});
+
+      // Summary box
+      const totalAmt=list.reduce((a,c)=>a+c.price,0);
+      const billedAmt=list.filter(c=>c.billed).reduce((a,c)=>a+c.price,0);
+      const pendAmt=list.filter(c=>!c.billed).reduce((a,c)=>a+c.price,0);
+      doc.setFillColor(...SURF);doc.rect(15,52,180,18,'F');
+      doc.setFont('helvetica','bold');doc.setFontSize(8);doc.setTextColor(...GOLD);
+      doc.text(`TOTAL: $${totalAmt.toFixed(2)}`,22,62);
+      doc.setTextColor(...[92,184,138]);
+      doc.text(`COBRADO: $${billedAmt.toFixed(2)}`,80,62);
+      doc.setTextColor(...[224,154,74]);
+      doc.text(`PENDIENTE: $${pendAmt.toFixed(2)}`,140,62);
+      doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(...MUTED);
+      doc.text(`${list.filter(c=>c.billed).length} cobrados  •  ${list.filter(c=>!c.billed).length} pendientes`,22,67);
+
+      // Table
+      const cols=[
+        {label:'FECHA',   x:15, w:22,align:'left'},
+        {label:'CLÍNICA', x:37, w:38,align:'left'},
+        {label:'REFERENCIA',x:75,w:42,align:'left'},
+        {label:'SERVICIO',x:117,w:30,align:'left'},
+        {label:'CANT.',   x:147,w:12,align:'center'},
+        {label:'PRECIO',  x:159,w:18,align:'right'},
+        {label:'ESTADO',  x:177,w:18,align:'center'},
+      ];
+      const ROW_H=7,HEAD_H=9,startX=15,tableW=180;
+      let Y=78;
+
+      doc.setFillColor(...SURF);doc.rect(startX,Y,tableW,HEAD_H,'F');
+      doc.setFont('helvetica','bold');doc.setFontSize(6.5);doc.setTextColor(...GOLD);
+      cols.forEach(col=>{
+        const tx=col.align==='right'?col.x+col.w:col.align==='center'?col.x+col.w/2:col.x+2;
+        doc.text(col.label,tx,Y+6.2,{align:col.align==='center'?'center':col.align==='right'?'right':'left'});
+      });
+      Y+=HEAD_H;
+      doc.setDrawColor(...GOLD);doc.setLineWidth(0.3);doc.line(startX,Y,startX+tableW,Y);
+
+      list.forEach((c)=>{
+        if(Y+ROW_H>278){doc.addPage();fillBG();Y=20;}
+        doc.setFillColor(...BG);doc.rect(startX,Y,tableW,ROW_H,'F');
+        const statusColor=c.billed?[92,184,138]:[224,154,74];
+        const rowData=[
+          {text:c.date,          col:cols[0],color:MUTED, bold:false,size:6.5},
+          {text:c.clientName,    col:cols[1],color:WHITE, bold:false,size:6.5},
+          {text:c.title.toUpperCase(),col:cols[2],color:WHITE,bold:true,size:7},
+          {text:c.typeLabel,     col:cols[3],color:MUTED, bold:false,size:6.5},
+          {text:`×${c.quantity}`,col:cols[4],color:MUTED, bold:false,size:6.5},
+          {text:`$${c.price.toFixed(2)}`,col:cols[5],color:GOLD,bold:true,size:7},
+          {text:c.billed?'COBRADO':'PEND.',col:cols[6],color:statusColor,bold:true,size:6},
+        ];
+        rowData.forEach(cell=>{
+          doc.setFont('helvetica',cell.bold?'bold':'normal');
+          doc.setFontSize(cell.size);doc.setTextColor(...cell.color);
+          const maxW=cell.col.w-2;
+          const txt=doc.splitTextToSize(cell.text,maxW)[0]||'';
+          const tx=cell.col.align==='right'?cell.col.x+cell.col.w-1:cell.col.align==='center'?cell.col.x+cell.col.w/2:cell.col.x+2;
+          doc.text(txt,tx,Y+5,{align:cell.col.align==='center'?'center':cell.col.align==='right'?'right':'left'});
+        });
+        doc.setDrawColor(30,30,34);doc.setLineWidth(0.2);doc.line(startX,Y+ROW_H,startX+tableW,Y+ROW_H);
+        Y+=ROW_H;
+      });
+
+      const fname=filterClientId?clients.find(c=>c.id===filterClientId)?.name||'Historial':'Historial_Completo';
+      doc.save(`${fname.replace(/\s+/g,'_')}_${new Date().toLocaleDateString('es-ES').replace(/\//g,'-')}.pdf`);
+      showToast('PDF historial generado ✓');
+    } catch(e){console.error(e);showToast('Error al generar PDF');}
+    setIsGenHist(false);
   };
 
   const importData=()=>{
@@ -714,14 +859,17 @@ const App = () => {
             <form onSubmit={handleSaveCase} style={{display:'flex',flexDirection:'column',gap:14}}>
               <div>
                 <p className="section-label" style={{marginBottom:8}}>Clínica</p>
-                <select name="client" className="inp" required>
+                <select name="client" className="inp" required value={newCaseClient} onChange={e=>setNewCaseClient(e.target.value)}>
                   <option value="">Seleccionar clínica…</option>
                   {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>
               <div>
-                <p className="section-label" style={{marginBottom:8}}>Referencia del caso</p>
-                <input name="title" className="inp" placeholder="Ej: Caso 14, Paciente A…" required/>
+                <p className="section-label" style={{marginBottom:8}}>
+                  Referencia del caso
+                  {nextCaseRef&&<span style={{color:'var(--gold)',fontWeight:600,letterSpacing:0,textTransform:'none',fontSize:11,marginLeft:8}}>→ sugerida: {nextCaseRef}</span>}
+                </p>
+                <input name="title" className="inp" placeholder="Ej: Caso 14, Paciente A…" key={nextCaseRef} defaultValue={nextCaseRef} required/>
               </div>
               <div>
                 <p className="section-label" style={{marginBottom:8}}>Nota <span style={{color:'var(--text-dim)',fontWeight:400,letterSpacing:0,textTransform:'none',fontSize:10}}>(opcional)</span></p>
@@ -859,10 +1007,119 @@ const App = () => {
           </div>
         )}
 
+        {/* ══ STATS ══ */}
+        {tab==='stats'&&(
+          <div className="anim-scale" style={{display:'flex',flexDirection:'column',gap:16}}>
+            <p style={{fontFamily:'Montserrat',fontSize:30,fontWeight:600,letterSpacing:'-0.02em'}}>Estadísticas</p>
+
+            {/* Month picker */}
+            <div>
+              <p className="section-label" style={{marginBottom:8}}>Mes</p>
+              <input type="month" className="inp" value={statsMonth} onChange={e=>setStatsMonth(e.target.value)} style={{colorScheme:'dark'}}/>
+            </div>
+
+            {/* Summary cards */}
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
+              <div className="card" style={{padding:16}}>
+                <p className="section-label" style={{marginBottom:6}}>Facturado</p>
+                <p style={{fontFamily:'Montserrat',fontSize:24,fontWeight:700,color:'var(--gold)',lineHeight:1}}>${monthlyStats.total.toFixed(0)}</p>
+                <p style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>{monthlyStats.count} casos</p>
+              </div>
+              <div className="card" style={{padding:16}}>
+                <p className="section-label" style={{marginBottom:6,color:'#e09a4a'}}>Pendiente</p>
+                <p style={{fontFamily:'Montserrat',fontSize:24,fontWeight:700,color:'#e09a4a',lineHeight:1}}>${monthlyStats.pending.toFixed(0)}</p>
+                <p style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>{monthlyStats.filtered.filter(c=>!c.billed).length} sin cobrar</p>
+              </div>
+              <div className="card" style={{padding:16}}>
+                <p className="section-label" style={{marginBottom:6,color:'var(--success)'}}>Cobrado</p>
+                <p style={{fontFamily:'Montserrat',fontSize:24,fontWeight:700,color:'var(--success)',lineHeight:1}}>${monthlyStats.billed.toFixed(0)}</p>
+                <p style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>{monthlyStats.filtered.filter(c=>c.billed).length} liquidados</p>
+              </div>
+              <div className="card" style={{padding:16}}>
+                <p className="section-label" style={{marginBottom:6}}>Promedio/caso</p>
+                <p style={{fontFamily:'Montserrat',fontSize:24,fontWeight:700,lineHeight:1}}>${monthlyStats.count>0?(monthlyStats.total/monthlyStats.count).toFixed(0):0}</p>
+                <p style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>por caso</p>
+              </div>
+            </div>
+
+            {/* 6-month bar chart */}
+            <div className="card" style={{padding:20}}>
+              <p className="section-label" style={{marginBottom:14}}>Últimos 6 meses</p>
+              <div style={{display:'flex',alignItems:'flex-end',gap:6,height:90}}>
+                {monthlyStats.months.map((m,i)=>{
+                  const maxVal=Math.max(...monthlyStats.months.map(x=>x.total),1);
+                  const pct=m.total===0?0:Math.max(0.04,m.total/maxVal);
+                  const isActive=i===5;
+                  return (
+                    <div key={i} style={{flex:1,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'flex-end',height:'100%',gap:6}}>
+                      <p style={{fontSize:8,color:isActive?'var(--gold)':'var(--text-muted)',fontWeight:isActive?700:400}}>${m.total>0?Math.round(m.total):''}</p>
+                      <div style={{width:'100%',borderRadius:'4px 4px 0 0',height:Math.max(4,Math.round(pct*54)),background:isActive?'var(--gold)':'var(--surface2)',border:`1px solid ${isActive?'var(--gold)':'var(--border)'}`,transition:'height 0.4s ease'}}/>
+                      <p style={{fontSize:9,color:isActive?'var(--gold)':'var(--text-muted)',fontWeight:isActive?700:400,textTransform:'capitalize'}}>{m.label}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* By clinic */}
+            {monthlyStats.byClient.length>0&&(
+              <div>
+                <p className="section-label" style={{marginBottom:10}}>Por clínica</p>
+                <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                  {monthlyStats.byClient.sort((a,b)=>b.total-a.total).map((cl,i)=>(
+                    <div key={i} className="card" style={{padding:'14px 16px'}}>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+                        <div>
+                          <p style={{fontWeight:600,fontSize:13}}>{cl.name}</p>
+                          <p style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>{cl.count} casos</p>
+                        </div>
+                        <p style={{fontFamily:'Montserrat',fontSize:20,fontWeight:700,color:'var(--gold)'}}>${cl.total.toFixed(0)}</p>
+                      </div>
+                      <div style={{background:'var(--border)',borderRadius:4,height:3}}>
+                        <div style={{height:'100%',borderRadius:4,background:'var(--gold)',width:`${monthlyStats.total>0?(cl.total/monthlyStats.total)*100:0}%`}}/>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Export history PDF */}
+            <div className="card" style={{padding:16}}>
+              <p className="section-label" style={{marginBottom:12}}>Exportar historial</p>
+              <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                <button className="btn-ghost" disabled={isGenHist} onClick={()=>generateHistoryPDF()}
+                  style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10}}>
+                  {isGenHist?<div className="spinner"/>:<Ic n="Download" size={16}/>}
+                  PDF historial completo
+                </button>
+                <button className="btn-ghost" disabled={isGenHist} onClick={()=>generateHistoryPDF('',statsMonth)}
+                  style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10}}>
+                  {isGenHist?<div className="spinner"/>:<Ic n="Download" size={16}/>}
+                  PDF solo este mes
+                </button>
+              </div>
+            </div>
+
+            {monthlyStats.filtered.length===0&&(
+              <div className="card" style={{padding:32,textAlign:'center'}}>
+                <p style={{color:'var(--text-muted)',fontSize:13}}>Sin casos en este mes</p>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* ══ HISTORY ══ */}
         {tab==='history'&&(
           <div className="anim-scale" style={{display:'flex',flexDirection:'column',gap:14}}>
-            <p style={{fontFamily:'Montserrat',fontSize:30,fontWeight:600,letterSpacing:'-0.02em'}}>Historial</p>
+            <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
+              <p style={{fontFamily:'Montserrat',fontSize:30,fontWeight:600,letterSpacing:'-0.02em'}}>Historial</p>
+              <button className="btn-ghost" disabled={isGenHist} onClick={()=>generateHistoryPDF(histFilter,'')}
+                style={{display:'flex',alignItems:'center',gap:6,padding:'8px 14px',fontSize:12}}>
+                {isGenHist?<div className="spinner"/>:<Ic n="Download" size={14}/>}
+                PDF
+              </button>
+            </div>
             <div style={{position:'relative'}}>
               <span style={{position:'absolute',left:14,top:'50%',transform:'translateY(-50%)',color:'var(--text-muted)'}}><Ic n="Search" size={16}/></span>
               <input className="inp" placeholder="Buscar referencia o nota…" value={search} onChange={e=>setSearch(e.target.value)} style={{paddingLeft:42}}/>
@@ -968,7 +1225,7 @@ const App = () => {
 
       {/* Nav */}
       <nav style={{position:'fixed',bottom:0,left:0,right:0,zIndex:50,background:'rgba(0,0,0,0.96)',backdropFilter:'blur(24px)',borderTop:'1px solid var(--border)',paddingBottom:'max(env(safe-area-inset-bottom,12px),12px)',paddingTop:10,paddingLeft:16,paddingRight:16,display:'flex',justifyContent:'space-around',alignItems:'center'}}>
-        {[{id:'home',icon:'Home'},{id:'new',icon:'Plus'},{id:'billing',icon:'Receipt'},{id:'history',icon:'FileText'},{id:'settings',icon:'Settings'}].map(n=>(
+        {[{id:'home',icon:'Home'},{id:'new',icon:'Plus'},{id:'billing',icon:'Receipt'},{id:'stats',icon:'Database'},{id:'history',icon:'FileText'},{id:'settings',icon:'Settings'}].map(n=>(
           <button key={n.id} className={`nav-btn ${tab===n.id?'active':''}`} onClick={()=>setTab(n.id)}><Ic n={n.icon} size={20}/></button>
         ))}
       </nav>
