@@ -15,6 +15,7 @@
     <script src="https://unpkg.com/@babel/standalone@7.23.10/babel.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Montserrat:wght@500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -103,6 +104,74 @@ window.onerror=function(msg,src,line,col,err){
 </script>
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useMemo, useRef } = React;
+
+const SUPABASE_URL = 'https://qpkrahtvlgvpualvwxlc.supabase.co';
+const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFwa3JhaHR2bGd2cHVhbHZ3eGxjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5NjUwODAsImV4cCI6MjExMjU0MTA4MH0.u6cFeOCeGx-b2VNC7_FxGke5wtHU84uYCtIpsGO2TQY';
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const caseToRow = (c, userId) => ({
+  id: String(c.id),
+  user_id: userId,
+  client_id: String(c.clientId),
+  title: c.title || '',
+  notes: c.notes || '',
+  service: c.typeKey || c.service || '',
+  quantity: Number(c.quantity) || 1,
+  total: Number(c.price) || 0,
+  billed: Boolean(c.billed),
+  date: c.date || '',
+  full_date: c.fullDate || '',
+  extra: { clientName: c.clientName || '', typeLabel: c.typeLabel || '' }
+});
+
+const rowToCase = (r) => ({
+  id: /^\d+$/.test(r.id) ? Number(r.id) : r.id,
+  clientId: r.client_id,
+  clientName: r.extra?.clientName || '',
+  title: r.title,
+  notes: r.notes || '',
+  typeKey: r.service,
+  typeLabel: r.extra?.typeLabel || r.service,
+  quantity: Number(r.quantity) || 1,
+  price: Number(r.total) || 0,
+  date: r.date || '',
+  fullDate: r.full_date || '',
+  billed: Boolean(r.billed)
+});
+
+async function dbUploadAll(userId, clientsList, casesList, servicesMap, labObj) {
+  await sb.from('studio_info').upsert({
+    user_id: userId,
+    name: labObj?.name || 'Studio Dental Elite',
+    phone: labObj?.phone || '',
+    address: labObj?.address || '',
+    updated_at: new Date().toISOString()
+  });
+  if (clientsList.length > 0) {
+    await sb.from('studio_clients').upsert(
+      clientsList.map(cl => ({
+        id: String(cl.id),
+        user_id: userId,
+        name: cl.name,
+        case_counter: Number(cl.caseCounter) || 0
+      }))
+    );
+  }
+  const svcEntries = Object.entries(servicesMap || {});
+  if (svcEntries.length > 0) {
+    await sb.from('studio_services').upsert(
+      svcEntries.map(([key, sv]) => ({
+        key,
+        user_id: userId,
+        label: sv.label,
+        price: Number(sv.price) || 0
+      }))
+    );
+  }
+  if (casesList.length > 0) {
+    await sb.from('studio_cases').upsert(casesList.map(c => caseToRow(c, userId)));
+  }
+}
 
 const SVG = {
   Home:<><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></>,
@@ -193,7 +262,10 @@ const ActivityChart = ({cases, title="Actividad del mes"}) => {
   );
 };
 
-const App = () => {
+const App = ({ user, onSignOut }) => {
+  const [syncStatus,setSyncStatus]=useState('syncing');
+  const labTimerRef=useRef(null);
+  const cloudReadyRef=useRef(false);
   const [tab,setTab]=useState('home');
   const [toast,setToast]=useState(null);
   const [confirm,setConfirm]=useState(null);
@@ -218,11 +290,67 @@ const App = () => {
   const [services,setServices]=useState(()=>JSON.parse(localStorage.getItem('studio_services'))||{'COMPLETO':{label:'Caso Completo',price:70},'DENTADURA':{label:'Prótesis',price:70}});
 
   useEffect(()=>{
+    let cancelled=false;
+    (async()=>{
+      if(!user?.id) return;
+      setSyncStatus('syncing');
+      try{
+        const [rInfo,rClients,rSvcs,rCases]=await Promise.all([
+          sb.from('studio_info').select('*').eq('user_id',user.id).maybeSingle(),
+          sb.from('studio_clients').select('*').eq('user_id',user.id),
+          sb.from('studio_services').select('*').eq('user_id',user.id),
+          sb.from('studio_cases').select('*').eq('user_id',user.id)
+        ]);
+        if(cancelled) return;
+        const cInfo=rInfo.data;
+        const cClients=rClients.data||[];
+        const cSvcs=rSvcs.data||[];
+        const cCases=rCases.data||[];
+        const cloudEmpty=!cInfo&&cClients.length===0&&cSvcs.length===0&&cCases.length===0;
+        const hasLocal=cases.length>0||clients.length>1||(clients[0]&&clients[0].name!=='Clínica Dental Pro')||localStorage.getItem('studio_info')!==null;
+        if(cloudEmpty&&hasLocal){
+          await dbUploadAll(user.id,clients,cases,services,labInfo);
+          if(!cancelled){setSyncStatus('synced');showToast('Datos locales respaldados en la nube ✓');}
+        } else if(!cloudEmpty){
+          if(cInfo) setLabInfo({name:cInfo.name||'Studio Dental Elite',phone:cInfo.phone||'',address:cInfo.address||''});
+          if(cClients.length>0) setClients(cClients.map(cl=>({id:cl.id,name:cl.name,caseCounter:cl.case_counter||0})));
+          if(cSvcs.length>0){
+            const sMap={};
+            cSvcs.forEach(s=>{sMap[s.key]={label:s.label,price:Number(s.price)||0};});
+            setServices(sMap);
+          }
+          setCases(cCases.map(rowToCase).sort((a,b)=>new Date(b.fullDate||0)-new Date(a.fullDate||0)));
+          if(!cancelled) setSyncStatus('synced');
+        } else {
+          await dbUploadAll(user.id,clients,cases,services,labInfo);
+          if(!cancelled) setSyncStatus('synced');
+        }
+        cloudReadyRef.current=true;
+      }catch(err){
+        console.error('Supabase sync error:',err);
+        if(!cancelled) setSyncStatus('error');
+      }
+    })();
+    return()=>{cancelled=true;};
+  },[user?.id]);
+
+  useEffect(()=>{
     localStorage.setItem('studio_clients',JSON.stringify(clients));
     localStorage.setItem('studio_cases',JSON.stringify(cases));
     localStorage.setItem('studio_services',JSON.stringify(services));
     localStorage.setItem('studio_info',JSON.stringify(labInfo));
   },[clients,cases,services,labInfo]);
+
+  useEffect(()=>{
+    if(!cloudReadyRef.current||!user?.id) return;
+    clearTimeout(labTimerRef.current);
+    labTimerRef.current=setTimeout(()=>{
+      sb.from('studio_info').upsert({
+        user_id:user.id,name:labInfo.name||'Studio Dental Elite',phone:labInfo.phone||'',address:labInfo.address||'',updated_at:new Date().toISOString()
+      }).catch(()=>{});
+    },700);
+    return()=>clearTimeout(labTimerRef.current);
+  },[labInfo,user?.id]);
 
   const showToast=msg=>setToast(msg);
 
@@ -312,21 +440,28 @@ const App = () => {
     if(!cid||!ty||!tit) return;
     const sv=services[ty];
     const newId=Date.now();
-    setCases(prev=>[{
+    const newCase={
       id:newId,clientId:cid,
       clientName:clients.find(c=>c.id===cid)?.name||'',
       title:tit,notes,typeKey:ty,typeLabel:sv.label,
       quantity:qty,price:sv.price*qty,
       date:new Date().toLocaleDateString('es-ES'),
       fullDate:new Date().toISOString(),billed:false
-    },...prev]);
-    setClients(prev=>prev.map(c=>c.id===cid?{...c,caseCounter:c.caseCounter+1}:c));
+    };
+    setCases(prev=>[newCase,...prev]);
+    const targetCl=clients.find(c=>c.id===cid);
+    const updatedCl=targetCl?{...targetCl,caseCounter:(targetCl.caseCounter||0)+1}:null;
+    setClients(prev=>prev.map(c=>c.id===cid?updatedCl:c));
+    if(user?.id){
+      sb.from('studio_cases').upsert(caseToRow(newCase,user.id)).catch(()=>{});
+      if(updatedCl) sb.from('studio_clients').upsert({id:String(updatedCl.id),user_id:user.id,name:updatedCl.name,case_counter:updatedCl.caseCounter}).catch(()=>{});
+    }
     setQty(1); setNewCaseClient(''); showToast('Caso registrado ✓');
     setLastCaseId(newId); setTab('home');
     setTimeout(()=>setLastCaseId(null),2200);
   };
 
-  const deleteCase=id=>setConfirm({msg:'¿Eliminar este caso?',onConfirm:()=>{setCases(prev=>prev.filter(c=>c.id!==id));setConfirm(null);showToast('Eliminado');}});
+  const deleteCase=id=>setConfirm({msg:'¿Eliminar este caso?',onConfirm:()=>{setCases(prev=>prev.filter(c=>c.id!==id));if(user?.id){sb.from('studio_cases').delete().eq('user_id',user.id).eq('id',String(id)).catch(()=>{});}setConfirm(null);showToast('Eliminado');}});
 
   const handleEditCase=e=>{
     e.preventDefault();
@@ -336,12 +471,15 @@ const App = () => {
     const ty=f.type?.value;
     const newQty=parseInt(f.qty.value)||1;
     if(!title) return;
+    let updatedObj=null;
     setCases(prev=>prev.map(c=>{
       if(c.id!==editCase.id) return c;
       const sv=ty&&services[ty] ? services[ty] : {label:c.typeLabel, price:c.price/c.quantity};
       const key=ty||c.typeKey;
-      return {...c, title, notes, typeKey:key, typeLabel:sv.label, quantity:newQty, price:sv.price*newQty};
+      updatedObj={...c, title, notes, typeKey:key, typeLabel:sv.label, quantity:newQty, price:sv.price*newQty};
+      return updatedObj;
     }));
+    if(user?.id&&updatedObj) sb.from('studio_cases').upsert(caseToRow(updatedObj,user.id)).catch(()=>{});
     showToast('Caso actualizado ✓');
     setEditCase(null);
   };
@@ -354,25 +492,34 @@ const App = () => {
       const key=f.key.value.trim().toUpperCase().replace(/\s+/g,'_');
       if(!key) return;
       setServices(prev=>({...prev,[key]:{label,price}}));
+      if(user?.id) sb.from('studio_services').upsert({key,user_id:user.id,label,price}).catch(()=>{});
       showToast('Servicio agregado');
     } else {
-      setServices(prev=>({...prev,[editService.key]:{label,price}}));
+      const key=editService.key;
+      setServices(prev=>({...prev,[key]:{label,price}}));
+      if(user?.id) sb.from('studio_services').upsert({key,user_id:user.id,label,price}).catch(()=>{});
       showToast('Servicio actualizado');
     }
     setEditService(null);
   };
-  const deleteService=key=>setConfirm({msg:`¿Eliminar "${services[key]?.label}"?`,onConfirm:()=>{setServices(prev=>{const s={...prev};delete s[key];return s;});setConfirm(null);showToast('Eliminado');}});
+  const deleteService=key=>setConfirm({msg:`¿Eliminar "${services[key]?.label}"?`,onConfirm:()=>{setServices(prev=>{const s={...prev};delete s[key];return s;});if(user?.id){sb.from('studio_services').delete().eq('user_id',user.id).eq('key',key).catch(()=>{});}setConfirm(null);showToast('Eliminado');}});
 
   const handleSaveClient=e=>{
     e.preventDefault();
     const name=e.target.name_.value.trim();
     if(!name) return;
-    if(editClient==='new') setClients(prev=>[...prev,{id:Date.now().toString(),name,caseCounter:0}]);
-    else setClients(prev=>prev.map(c=>c.id===editClient.id?{...c,name}:c));
+    if(editClient==='new'){
+      const cl={id:Date.now().toString(),name,caseCounter:0};
+      setClients(prev=>[...prev,cl]);
+      if(user?.id) sb.from('studio_clients').upsert({id:cl.id,user_id:user.id,name:cl.name,case_counter:0}).catch(()=>{});
+    } else {
+      setClients(prev=>prev.map(c=>c.id===editClient.id?{...c,name}:c));
+      if(user?.id) sb.from('studio_clients').upsert({id:String(editClient.id),user_id:user.id,name,case_counter:editClient.caseCounter||0}).catch(()=>{});
+    }
     showToast(editClient==='new'?'Clínica agregada':'Clínica actualizada');
     setEditClient(null);
   };
-  const deleteClient=id=>setConfirm({msg:'¿Eliminar esta clínica?',sub:'Se perderán los datos asociados.',onConfirm:()=>{setClients(prev=>prev.filter(c=>c.id!==id));setConfirm(null);showToast('Eliminada');}});
+  const deleteClient=id=>setConfirm({msg:'¿Eliminar esta clínica?',sub:'Se perderán los datos asociados.',onConfirm:()=>{setClients(prev=>prev.filter(c=>c.id!==id));if(user?.id){sb.from('studio_clients').delete().eq('user_id',user.id).eq('id',String(id)).catch(()=>{});}setConfirm(null);showToast('Eliminada');}});
 
   const generatePDF=async()=>{
     if(!billClient||billingItems.length===0) return;
@@ -652,11 +799,14 @@ const App = () => {
           setConfirm({
             msg:'¿Restaurar backup?',
             sub:'Todos los datos actuales serán reemplazados.',
-            onConfirm:()=>{
+            onConfirm:async()=>{
               setClients(data.clients);
               setCases(data.cases);
               setServices(data.services);
               setLabInfo(data.labInfo);
+              if(user?.id){
+                try{await dbUploadAll(user.id,data.clients,data.cases,data.services,data.labInfo);}catch(_){}
+              }
               setConfirm(null);
               showToast('Datos restaurados ✓');
             }
@@ -1007,6 +1157,10 @@ const App = () => {
                           onConfirm:()=>{
                             const ids=new Set(billingItems.map(c=>c.id));
                             setCases(prev=>prev.map(c=>ids.has(c.id)?{...c,billed:true}:c));
+                            if(user?.id){
+                              const strIds=Array.from(ids).map(String);
+                              sb.from('studio_cases').update({billed:true}).eq('user_id',user.id).in('id',strIds).catch(()=>{});
+                            }
                             setBillClient('');setSelectedCaseIds(new Set());
                             setConfirm(null);showToast('Casos liquidados ✓');
                           }
@@ -1193,6 +1347,22 @@ const App = () => {
                 <input className="inp" placeholder="Dirección / Ciudad" value={labInfo.address} onChange={e=>setLabInfo({...labInfo,address:e.target.value})}/>
                 <p style={{fontSize:11,color:'var(--text-muted)',lineHeight:1.6}}>Aparece en el encabezado del PDF.</p>
                 <div className="gold-line" style={{margin:'6px 0'}}/>
+                <p className="section-label">Cuenta y Nube</p>
+                <div className="card" style={{padding:'14px 16px',display:'flex',flexDirection:'column',gap:10}}>
+                  <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
+                    <span style={{fontSize:12,color:'var(--text-muted)',overflow:'hidden',textOverflow:'ellipsis'}}>{user?.email}</span>
+                    <span className={`tag ${syncStatus==='error'?'tag-pending':'tag-paid'}`}>
+                      {syncStatus==='syncing'?'Sincronizando…':syncStatus==='error'?'Sin conexión':'Sincronizado'}
+                    </span>
+                  </div>
+                  <button className="btn-ghost" onClick={async()=>{setSyncStatus('syncing');try{await dbUploadAll(user.id,clients,cases,services,labInfo);setSyncStatus('synced');showToast('Respaldo subido a la nube ✓');}catch(_){setSyncStatus('error');showToast('Error al sincronizar');}}} style={{padding:'12px 16px',fontSize:11}}>
+                    Subir datos locales a la nube
+                  </button>
+                  <button className="btn-ghost" onClick={onSignOut} style={{padding:'12px 16px',fontSize:11,borderColor:'rgba(224,92,92,0.25)',color:'var(--danger)'}}>
+                    Cerrar sesión
+                  </button>
+                </div>
+                <div className="gold-line" style={{margin:'6px 0'}}/>
                 <p className="section-label">Seguridad de datos</p>
                 <button className="btn-ghost" onClick={exportData} style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10}}><Ic n="Database" size={16}/> Exportar backup .JSON</button>
                 <button className="btn-ghost" onClick={importData} style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,borderColor:'rgba(201,162,75,0.3)',color:'var(--gold)'}}><Ic n="Download" size={16}/> Importar backup .JSON</button>
@@ -1249,9 +1419,96 @@ const App = () => {
   );
 };
 
+const AuthGate = () => {
+  const [session,setSession]=useState(undefined);
+  const [mode,setMode]=useState('login');
+  const [email,setEmail]=useState('');
+  const [password,setPassword]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [msg,setMsg]=useState(null);
+
+  useEffect(()=>{
+    sb.auth.getSession().then(({data})=>setSession(data?.session||null));
+    const {data:sub}=sb.auth.onAuthStateChange((_ev,sess)=>setSession(sess||null));
+    return()=>sub?.subscription?.unsubscribe();
+  },[]);
+
+  const handleSubmit=async e=>{
+    e.preventDefault();
+    setMsg(null);
+    setBusy(true);
+    try{
+      if(mode==='login'){
+        const {error}=await sb.auth.signInWithPassword({email:email.trim(),password});
+        if(error) throw error;
+      } else {
+        const {data,error}=await sb.auth.signUp({email:email.trim(),password});
+        if(error) throw error;
+        if(!data.session){
+          setMsg({type:'ok',text:'Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión.'});
+          setMode('login');
+        }
+      }
+    }catch(err){
+      const raw=(err?.message||'').toLowerCase();
+      let text='No se pudo iniciar sesión. Verifica tus datos.';
+      if(raw.includes('invalid login')) text='Correo o contraseña incorrectos.';
+      else if(raw.includes('email not confirmed')) text='Debes confirmar tu correo antes de entrar (revisa tu bandeja).';
+      else if(raw.includes('already registered')) text='Ese correo ya está registrado. Cambia a "Iniciar sesión".';
+      else if(raw.includes('password')) text='La contraseña debe tener al menos 6 caracteres.';
+      setMsg({type:'err',text});
+    }finally{
+      setBusy(false);
+    }
+  };
+
+  if(session===undefined){
+    return (
+      <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',background:'var(--bg)'}}>
+        <div className="spinner"/>
+      </div>
+    );
+  }
+
+  if(!session){
+    return (
+      <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',padding:24,background:'var(--bg)'}}>
+        <div className="card anim-scale" style={{width:'100%',maxWidth:400,padding:28}}>
+          <div style={{textAlign:'center',marginBottom:24}}>
+            <p style={{fontFamily:'Montserrat',fontSize:22,fontWeight:700,letterSpacing:'0.04em',color:'var(--gold)'}}>StudioElite</p>
+            <p style={{fontSize:11,color:'var(--text-muted)',letterSpacing:'0.12em',textTransform:'uppercase',marginTop:2}}>by ExoDesign</p>
+          </div>
+          <div style={{display:'flex',gap:6,background:'var(--surface2)',borderRadius:12,padding:4,marginBottom:20}}>
+            {[{id:'login',label:'Iniciar sesión'},{id:'signup',label:'Crear cuenta'}].map(t=>(
+              <button key={t.id} type="button" onClick={()=>{setMode(t.id);setMsg(null);}}
+                style={{flex:1,padding:'10px 8px',borderRadius:9,border:'none',cursor:'pointer',fontSize:12,fontWeight:600,background:mode===t.id?'var(--gold)':'transparent',color:mode===t.id?'#0c0c0e':'var(--text-muted)'}}>
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <form onSubmit={handleSubmit} style={{display:'flex',flexDirection:'column',gap:12}}>
+            <input className="inp" type="email" required placeholder="Correo electrónico" value={email} onChange={e=>setEmail(e.target.value)} />
+            <input className="inp" type="password" required minLength={6} placeholder="Contraseña (mín. 6 caracteres)" value={password} onChange={e=>setPassword(e.target.value)} />
+            {msg&&(
+              <p style={{fontSize:12,padding:'10px 12px',borderRadius:10,background:msg.type==='ok'?'rgba(92,184,138,0.12)':'rgba(224,92,92,0.12)',color:msg.type==='ok'?'var(--success)':'var(--danger)'}}>
+                {msg.text}
+              </p>
+            )}
+            <button className="btn-gold" type="submit" disabled={busy} style={{marginTop:4}}>
+              {busy?'Procesando…':mode==='login'?'Entrar':'Crear cuenta'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return <App user={session.user} onSignOut={()=>sb.auth.signOut()} />;
+};
+
 try {
   const root = ReactDOM.createRoot(document.getElementById('root'));
-  root.render(<App/>);
+  root.render(<AuthGate/>);
   document.getElementById('loading').style.display='none';
 } catch(err) {
   document.getElementById('loading').style.display='none';
