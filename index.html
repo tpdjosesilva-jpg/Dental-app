@@ -173,6 +173,44 @@ async function dbUploadAll(userId, clientsList, casesList, servicesMap, labObj) 
   }
 }
 
+const getBioKey = (uid) => `studio_faceid_cred_${uid}`;
+const isBioSupported = () => Boolean(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
+const bufToB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64ToBuf = (b64) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+async function registerFaceId(user) {
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const uidBytes = new TextEncoder().encode(String(user.id));
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp: { name: 'StudioElite', id: window.location.hostname },
+      user: { id: uidBytes, name: user.email || 'usuario', displayName: user.email || 'Usuario StudioElite' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      timeout: 60000
+    }
+  });
+  if (!cred || !cred.rawId) throw new Error('No se pudo registrar Face ID');
+  localStorage.setItem(getBioKey(user.id), bufToB64(cred.rawId));
+}
+
+async function verifyFaceId(user) {
+  const saved = localStorage.getItem(getBioKey(user.id));
+  if (!saved) return true;
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  await navigator.credentials.get({
+    publicKey: {
+      challenge,
+      rpId: window.location.hostname,
+      allowCredentials: [{ type: 'public-key', id: b64ToBuf(saved), transports: ['internal'] }],
+      userVerification: 'required',
+      timeout: 60000
+    }
+  });
+  return true;
+}
+
 const SVG = {
   Home:<><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></>,
   Plus:<><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></>,
@@ -264,6 +302,7 @@ const ActivityChart = ({cases, title="Actividad del mes"}) => {
 
 const App = ({ user, onSignOut }) => {
   const [syncStatus,setSyncStatus]=useState('syncing');
+  const [bioEnabled,setBioEnabled]=useState(()=>Boolean(user?.id&&localStorage.getItem(getBioKey(user.id))));
   const labTimerRef=useRef(null);
   const cloudReadyRef=useRef(false);
   const [tab,setTab]=useState('home');
@@ -1358,6 +1397,25 @@ const App = ({ user, onSignOut }) => {
                   <button className="btn-ghost" onClick={async()=>{setSyncStatus('syncing');try{await dbUploadAll(user.id,clients,cases,services,labInfo);setSyncStatus('synced');showToast('Respaldo subido a la nube ✓');}catch(_){setSyncStatus('error');showToast('Error al sincronizar');}}} style={{padding:'12px 16px',fontSize:11}}>
                     Subir datos locales a la nube
                   </button>
+                  {isBioSupported()&&(
+                    <button className="btn-ghost" onClick={async()=>{
+                      if(bioEnabled){
+                        localStorage.removeItem(getBioKey(user.id));
+                        setBioEnabled(false);
+                        showToast('Bloqueo Face ID desactivado');
+                      } else {
+                        try{
+                          await registerFaceId(user);
+                          setBioEnabled(true);
+                          showToast('Face ID activado en este dispositivo ✓');
+                        }catch(err){
+                          showToast('No se pudo activar Face ID');
+                        }
+                      }
+                    }} style={{padding:'12px 16px',fontSize:11,borderColor:bioEnabled?'rgba(92,184,138,0.35)':'rgba(201,162,75,0.35)',color:bioEnabled?'var(--success)':'var(--gold)'}}>
+                      {bioEnabled?'Face ID activo (toca para desactivar)':'Activar bloqueo con Face ID'}
+                    </button>
+                  )}
                   <button className="btn-ghost" onClick={onSignOut} style={{padding:'12px 16px',fontSize:11,borderColor:'rgba(224,92,92,0.25)',color:'var(--danger)'}}>
                     Cerrar sesión
                   </button>
@@ -1426,12 +1484,52 @@ const AuthGate = () => {
   const [password,setPassword]=useState('');
   const [busy,setBusy]=useState(false);
   const [msg,setMsg]=useState(null);
+  const [bioLocked,setBioLocked]=useState(false);
+  const [bioErr,setBioErr]=useState(null);
+  const hiddenAtRef=useRef(0);
 
   useEffect(()=>{
-    sb.auth.getSession().then(({data})=>setSession(data?.session||null));
-    const {data:sub}=sb.auth.onAuthStateChange((_ev,sess)=>setSession(sess||null));
+    sb.auth.getSession().then(({data})=>{
+      const s=data?.session||null;
+      setSession(s);
+      if(s?.user?.id&&localStorage.getItem(getBioKey(s.user.id))&&isBioSupported()){
+        setBioLocked(true);
+      }
+    });
+    const {data:sub}=sb.auth.onAuthStateChange((_ev,sess)=>{
+      setSession(sess||null);
+      if(!sess) setBioLocked(false);
+    });
     return()=>sub?.subscription?.unsubscribe();
   },[]);
+
+  useEffect(()=>{
+    if(!session?.user?.id) return;
+    const onVis=()=>{
+      if(document.visibilityState==='hidden'){
+        hiddenAtRef.current=Date.now();
+      } else if(document.visibilityState==='visible'&&hiddenAtRef.current>0){
+        if(Date.now()-hiddenAtRef.current>15000&&localStorage.getItem(getBioKey(session.user.id))&&isBioSupported()){
+          setBioLocked(true);
+          setBioErr(null);
+        }
+        hiddenAtRef.current=0;
+      }
+    };
+    document.addEventListener('visibilitychange',onVis);
+    return()=>document.removeEventListener('visibilitychange',onVis);
+  },[session?.user?.id]);
+
+  const unlockWithBio=async()=>{
+    if(!session?.user) return;
+    setBioErr(null);
+    try{
+      await verifyFaceId(session.user);
+      setBioLocked(false);
+    }catch(_){
+      setBioErr('No se pudo verificar Face ID. Toca el botón para intentar de nuevo.');
+    }
+  };
 
   const handleSubmit=async e=>{
     e.preventDefault();
@@ -1498,6 +1596,29 @@ const AuthGate = () => {
               {busy?'Procesando…':mode==='login'?'Entrar':'Crear cuenta'}
             </button>
           </form>
+        </div>
+      </div>
+    );
+  }
+
+  if(bioLocked){
+    return (
+      <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',padding:24,background:'var(--bg)'}}>
+        <div className="card anim-scale" style={{width:'100%',maxWidth:380,padding:28,textAlign:'center'}}>
+          <div style={{width:56,height:56,borderRadius:16,margin:'0 auto 16px',background:'var(--gold-dim)',border:'1px solid rgba(201,162,75,0.35)',display:'flex',alignItems:'center',justifyContent:'center',color:'var(--gold)'}}>
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2-2v-2"/><path d="M9 9v2"/><path d="M15 9v2"/><path d="M12 9v4l-1 1"/><path d="M9 16c1.5 1 4.5 1 6 0"/>
+            </svg>
+          </div>
+          <p style={{fontFamily:'Montserrat',fontSize:20,fontWeight:700,color:'var(--gold)'}}>StudioElite</p>
+          <p style={{fontSize:12,color:'var(--text-muted)',marginTop:4,marginBottom:20}}>{session.user.email}</p>
+          {bioErr&&<p style={{fontSize:12,color:'var(--danger)',marginBottom:14}}>{bioErr}</p>}
+          <button className="btn-gold" type="button" onClick={unlockWithBio}>
+            Desbloquear con Face ID
+          </button>
+          <button className="btn-ghost" type="button" onClick={()=>{setBioLocked(false);sb.auth.signOut();}} style={{width:'100%',marginTop:10,padding:'12px 16px',fontSize:11}}>
+            Usar contraseña (cerrar sesión)
+          </button>
         </div>
       </div>
     );
