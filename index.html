@@ -1512,6 +1512,8 @@ const AuthGate = () => {
   const [msg,setMsg]=useState(null);
   const [bioLocked,setBioLocked]=useState(false);
   const [bioErr,setBioErr]=useState(null);
+  const [recoveryMode,setRecoveryMode]=useState(false);
+  const [newPassword,setNewPassword]=useState('');
   const hiddenAtRef=useRef(0);
 
   useEffect(()=>{
@@ -1522,9 +1524,16 @@ const AuthGate = () => {
         setBioLocked(true);
       }
     });
-    const {data:sub}=sb.auth.onAuthStateChange((_ev,sess)=>{
+    const {data:sub}=sb.auth.onAuthStateChange((ev,sess)=>{
       setSession(sess||null);
-      if(!sess) setBioLocked(false);
+      if(ev==='PASSWORD_RECOVERY'){
+        setRecoveryMode(true);
+        setBioLocked(false);
+      }
+      if(!sess){
+        setBioLocked(false);
+        setRecoveryMode(false);
+      }
     });
     return()=>sub?.subscription?.unsubscribe();
   },[]);
@@ -1565,6 +1574,10 @@ const AuthGate = () => {
       if(mode==='login'){
         const {error}=await sb.auth.signInWithPassword({email:email.trim(),password});
         if(error) throw error;
+      } else if(mode==='reset'){
+        const {error}=await sb.auth.resetPasswordForEmail(email.trim(),{redirectTo:window.location.origin});
+        if(error) throw error;
+        setMsg({type:'ok',text:'Te enviamos un enlace a tu correo para restablecer tu contraseña.'});
       } else {
         const {data,error}=await sb.auth.signUp({email:email.trim(),password});
         if(error) throw error;
@@ -1575,12 +1588,29 @@ const AuthGate = () => {
       }
     }catch(err){
       const raw=(err?.message||'').toLowerCase();
-      let text='No se pudo iniciar sesión. Verifica tus datos.';
+      let text='No se pudo completar la operación. Verifica tus datos.';
       if(raw.includes('invalid login')) text='Correo o contraseña incorrectos.';
       else if(raw.includes('email not confirmed')) text='Debes confirmar tu correo antes de entrar (revisa tu bandeja).';
       else if(raw.includes('already registered')) text='Ese correo ya está registrado. Cambia a "Iniciar sesión".';
+      else if(raw.includes('rate limit')||raw.includes('too many')) text='Demasiados intentos. Espera un minuto e inténtalo de nuevo.';
       else if(raw.includes('password')) text='La contraseña debe tener al menos 6 caracteres.';
       setMsg({type:'err',text});
+    }finally{
+      setBusy(false);
+    }
+  };
+
+  const handleUpdatePassword=async e=>{
+    e.preventDefault();
+    setMsg(null);
+    setBusy(true);
+    try{
+      const {error}=await sb.auth.updateUser({password:newPassword});
+      if(error) throw error;
+      setNewPassword('');
+      setRecoveryMode(false);
+    }catch(err){
+      setMsg({type:'err',text:'No se pudo actualizar la contraseña (mínimo 6 caracteres).'});
     }finally{
       setBusy(false);
     }
@@ -1602,24 +1632,65 @@ const AuthGate = () => {
             <p style={{fontFamily:'Montserrat',fontSize:22,fontWeight:700,letterSpacing:'0.04em',color:'var(--gold)'}}>StudioElite</p>
             <p style={{fontSize:11,color:'var(--text-muted)',letterSpacing:'0.12em',textTransform:'uppercase',marginTop:2}}>by ExoDesign</p>
           </div>
-          <div style={{display:'flex',gap:6,background:'var(--surface2)',borderRadius:12,padding:4,marginBottom:20}}>
-            {[{id:'login',label:'Iniciar sesión'},{id:'signup',label:'Crear cuenta'}].map(t=>(
-              <button key={t.id} type="button" onClick={()=>{setMode(t.id);setMsg(null);}}
-                style={{flex:1,padding:'10px 8px',borderRadius:9,border:'none',cursor:'pointer',fontSize:12,fontWeight:600,background:mode===t.id?'var(--gold)':'transparent',color:mode===t.id?'#0c0c0e':'var(--text-muted)'}}>
-                {t.label}
-              </button>
-            ))}
-          </div>
+          {mode!=='reset'&&(
+            <div style={{display:'flex',gap:6,background:'var(--surface2)',borderRadius:12,padding:4,marginBottom:20}}>
+              {[{id:'login',label:'Iniciar sesión'},{id:'signup',label:'Crear cuenta'}].map(t=>(
+                <button key={t.id} type="button" onClick={()=>{setMode(t.id);setMsg(null);}}
+                  style={{flex:1,padding:'10px 8px',borderRadius:9,border:'none',cursor:'pointer',fontSize:12,fontWeight:600,background:mode===t.id?'var(--gold)':'transparent',color:mode===t.id?'#0c0c0e':'var(--text-muted)'}}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {mode==='reset'&&(
+            <p style={{fontSize:13,fontWeight:600,color:'var(--text)',textAlign:'center',marginBottom:16}}>Recuperar contraseña</p>
+          )}
           <form onSubmit={handleSubmit} style={{display:'flex',flexDirection:'column',gap:12}}>
             <input className="inp" type="email" required placeholder="Correo electrónico" value={email} onChange={e=>setEmail(e.target.value)} />
-            <input className="inp" type="password" required minLength={6} placeholder="Contraseña (mín. 6 caracteres)" value={password} onChange={e=>setPassword(e.target.value)} />
+            {mode!=='reset'&&(
+              <input className="inp" type="password" required minLength={6} placeholder="Contraseña (mín. 6 caracteres)" value={password} onChange={e=>setPassword(e.target.value)} />
+            )}
             {msg&&(
               <p style={{fontSize:12,padding:'10px 12px',borderRadius:10,background:msg.type==='ok'?'rgba(92,184,138,0.12)':'rgba(224,92,92,0.12)',color:msg.type==='ok'?'var(--success)':'var(--danger)'}}>
                 {msg.text}
               </p>
             )}
             <button className="btn-gold" type="submit" disabled={busy} style={{marginTop:4}}>
-              {busy?'Procesando…':mode==='login'?'Entrar':'Crear cuenta'}
+              {busy?'Procesando…':mode==='login'?'Entrar':mode==='reset'?'Enviar enlace':'Crear cuenta'}
+            </button>
+            {mode==='login'&&(
+              <button type="button" onClick={()=>{setMode('reset');setMsg(null);}}
+                style={{background:'none',border:'none',color:'var(--text-muted)',fontSize:12,cursor:'pointer',marginTop:4,textDecoration:'underline'}}>
+                ¿Olvidaste tu contraseña?
+              </button>
+            )}
+            {mode==='reset'&&(
+              <button type="button" onClick={()=>{setMode('login');setMsg(null);}}
+                style={{background:'none',border:'none',color:'var(--text-muted)',fontSize:12,cursor:'pointer',marginTop:4}}>
+                Volver a iniciar sesión
+              </button>
+            )}
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if(recoveryMode){
+    return (
+      <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',padding:24,background:'var(--bg)'}}>
+        <div className="card anim-scale" style={{width:'100%',maxWidth:400,padding:28}}>
+          <div style={{textAlign:'center',marginBottom:20}}>
+            <p style={{fontFamily:'Montserrat',fontSize:20,fontWeight:700,color:'var(--gold)'}}>Nueva contraseña</p>
+            <p style={{fontSize:12,color:'var(--text-muted)',marginTop:4}}>{session.user.email}</p>
+          </div>
+          <form onSubmit={handleUpdatePassword} style={{display:'flex',flexDirection:'column',gap:12}}>
+            <input className="inp" type="password" required minLength={6} placeholder="Nueva contraseña (mín. 6 caracteres)" value={newPassword} onChange={e=>setNewPassword(e.target.value)} />
+            {msg&&(
+              <p style={{fontSize:12,padding:'10px 12px',borderRadius:10,background:'rgba(224,92,92,0.12)',color:'var(--danger)'}}>{msg.text}</p>
+            )}
+            <button className="btn-gold" type="submit" disabled={busy}>
+              {busy?'Guardando…':'Guardar contraseña'}
             </button>
           </form>
         </div>
