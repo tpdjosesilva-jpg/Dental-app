@@ -108,6 +108,7 @@ const { useState, useEffect, useMemo, useRef } = React;
 const SUPABASE_URL = 'https://qpkrahtvlgvpualvwxlc.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFwa3JhaHR2bGd2cHVhbHZ3eGxjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5NjUwODAsImV4cCI6MjExMjU0MTA4MH0.u6cFeOCeGx-b2VNC7_FxGke5wtHU84uYCtIpsGO2TQY';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const safeSync = (q) => Promise.resolve(q).catch(err => console.error('Sync error:', err));
 
 const caseToRow = (c, userId) => ({
   id: String(c.id),
@@ -385,9 +386,9 @@ const App = ({ user, onSignOut }) => {
     if(!cloudReadyRef.current||!user?.id) return;
     clearTimeout(labTimerRef.current);
     labTimerRef.current=setTimeout(()=>{
-      sb.from('studio_info').upsert({
+      safeSync(sb.from('studio_info').upsert({
         user_id:user.id,name:labInfo.name||'Studio Dental Elite',phone:labInfo.phone||'',address:labInfo.address||'',updated_at:new Date().toISOString()
-      }).catch(()=>{});
+      }));
     },700);
     return()=>clearTimeout(labTimerRef.current);
   },[labInfo,user?.id]);
@@ -493,15 +494,16 @@ const App = ({ user, onSignOut }) => {
     const updatedCl=targetCl?{...targetCl,caseCounter:(targetCl.caseCounter||0)+1}:null;
     setClients(prev=>prev.map(c=>c.id===cid?updatedCl:c));
     if(user?.id){
-      sb.from('studio_cases').upsert(caseToRow(newCase,user.id)).catch(()=>{});
-      if(updatedCl) sb.from('studio_clients').upsert({id:String(updatedCl.id),user_id:user.id,name:updatedCl.name,case_counter:updatedCl.caseCounter}).catch(()=>{});
+      safeSync(sb.from('studio_cases').upsert(caseToRow(newCase,user.id)));
+      if(updatedCl) safeSync(sb.from('studio_clients').upsert({id:String(updatedCl.id),user_id:user.id,name:updatedCl.name,case_counter:updatedCl.caseCounter}));
     }
+    e.target.reset();
     setQty(1); setNewCaseClient(''); showToast('Caso registrado ✓');
     setLastCaseId(newId); setTab('home');
     setTimeout(()=>setLastCaseId(null),2200);
   };
 
-  const deleteCase=id=>setConfirm({msg:'¿Eliminar este caso?',onConfirm:()=>{setCases(prev=>prev.filter(c=>c.id!==id));if(user?.id){sb.from('studio_cases').delete().eq('user_id',user.id).eq('id',String(id)).catch(()=>{});}setConfirm(null);showToast('Eliminado');}});
+  const deleteCase=id=>setConfirm({msg:'¿Eliminar este caso?',onConfirm:()=>{setCases(prev=>prev.filter(c=>c.id!==id));if(user?.id){safeSync(sb.from('studio_cases').delete().eq('user_id',user.id).eq('id',String(id)));}setConfirm(null);showToast('Eliminado');}});
 
   const handleEditCase=e=>{
     e.preventDefault();
@@ -511,15 +513,11 @@ const App = ({ user, onSignOut }) => {
     const ty=f.type?.value;
     const newQty=parseInt(f.qty.value)||1;
     if(!title) return;
-    let updatedObj=null;
-    setCases(prev=>prev.map(c=>{
-      if(c.id!==editCase.id) return c;
-      const sv=ty&&services[ty] ? services[ty] : {label:c.typeLabel, price:c.price/c.quantity};
-      const key=ty||c.typeKey;
-      updatedObj={...c, title, notes, typeKey:key, typeLabel:sv.label, quantity:newQty, price:sv.price*newQty};
-      return updatedObj;
-    }));
-    if(user?.id&&updatedObj) sb.from('studio_cases').upsert(caseToRow(updatedObj,user.id)).catch(()=>{});
+    const sv=ty&&services[ty] ? services[ty] : {label:editCase.typeLabel, price:editCase.price/editCase.quantity};
+    const key=ty||editCase.typeKey;
+    const updatedObj={...editCase, title, notes, typeKey:key, typeLabel:sv.label, quantity:newQty, price:sv.price*newQty};
+    setCases(prev=>prev.map(c=>c.id===editCase.id?updatedObj:c));
+    if(user?.id) safeSync(sb.from('studio_cases').upsert(caseToRow(updatedObj,user.id)));
     showToast('Caso actualizado ✓');
     setEditCase(null);
   };
@@ -532,17 +530,17 @@ const App = ({ user, onSignOut }) => {
       const key=f.key.value.trim().toUpperCase().replace(/\s+/g,'_');
       if(!key) return;
       setServices(prev=>({...prev,[key]:{label,price}}));
-      if(user?.id) sb.from('studio_services').upsert({key,user_id:user.id,label,price}).catch(()=>{});
+      if(user?.id) safeSync(sb.from('studio_services').upsert({key,user_id:user.id,label,price}));
       showToast('Servicio agregado');
     } else {
       const key=editService.key;
       setServices(prev=>({...prev,[key]:{label,price}}));
-      if(user?.id) sb.from('studio_services').upsert({key,user_id:user.id,label,price}).catch(()=>{});
+      if(user?.id) safeSync(sb.from('studio_services').upsert({key,user_id:user.id,label,price}));
       showToast('Servicio actualizado');
     }
     setEditService(null);
   };
-  const deleteService=key=>setConfirm({msg:`¿Eliminar "${services[key]?.label}"?`,onConfirm:()=>{setServices(prev=>{const s={...prev};delete s[key];return s;});if(user?.id){sb.from('studio_services').delete().eq('user_id',user.id).eq('key',key).catch(()=>{});}setConfirm(null);showToast('Eliminado');}});
+  const deleteService=key=>setConfirm({msg:`¿Eliminar "${services[key]?.label}"?`,onConfirm:()=>{setServices(prev=>{const s={...prev};delete s[key];return s;});if(user?.id){safeSync(sb.from('studio_services').delete().eq('user_id',user.id).eq('key',key));}setConfirm(null);showToast('Eliminado');}});
 
   const handleSaveClient=e=>{
     e.preventDefault();
@@ -551,15 +549,15 @@ const App = ({ user, onSignOut }) => {
     if(editClient==='new'){
       const cl={id:Date.now().toString(),name,caseCounter:0};
       setClients(prev=>[...prev,cl]);
-      if(user?.id) sb.from('studio_clients').upsert({id:cl.id,user_id:user.id,name:cl.name,case_counter:0}).catch(()=>{});
+      if(user?.id) safeSync(sb.from('studio_clients').upsert({id:cl.id,user_id:user.id,name:cl.name,case_counter:0}));
     } else {
       setClients(prev=>prev.map(c=>c.id===editClient.id?{...c,name}:c));
-      if(user?.id) sb.from('studio_clients').upsert({id:String(editClient.id),user_id:user.id,name,case_counter:editClient.caseCounter||0}).catch(()=>{});
+      if(user?.id) safeSync(sb.from('studio_clients').upsert({id:String(editClient.id),user_id:user.id,name,case_counter:editClient.caseCounter||0}));
     }
     showToast(editClient==='new'?'Clínica agregada':'Clínica actualizada');
     setEditClient(null);
   };
-  const deleteClient=id=>setConfirm({msg:'¿Eliminar esta clínica?',sub:'Se perderán los datos asociados.',onConfirm:()=>{setClients(prev=>prev.filter(c=>c.id!==id));if(user?.id){sb.from('studio_clients').delete().eq('user_id',user.id).eq('id',String(id)).catch(()=>{});}setConfirm(null);showToast('Eliminada');}});
+  const deleteClient=id=>setConfirm({msg:'¿Eliminar esta clínica?',sub:'Se perderán los datos asociados.',onConfirm:()=>{setClients(prev=>prev.filter(c=>c.id!==id));if(user?.id){safeSync(sb.from('studio_clients').delete().eq('user_id',user.id).eq('id',String(id)));}setConfirm(null);showToast('Eliminada');}});
 
   const shareOrSavePDF=async(doc,fileName,shareMode,shareTitle,shareText)=>{
     if(shareMode&&navigator.share){
@@ -1224,7 +1222,7 @@ const App = ({ user, onSignOut }) => {
                             setCases(prev=>prev.map(c=>ids.has(c.id)?{...c,billed:true}:c));
                             if(user?.id){
                               const strIds=Array.from(ids).map(String);
-                              sb.from('studio_cases').update({billed:true}).eq('user_id',user.id).in('id',strIds).catch(()=>{});
+                              safeSync(sb.from('studio_cases').update({billed:true}).eq('user_id',user.id).in('id',strIds));
                             }
                             setBillClient('');setSelectedCaseIds(new Set());
                             setConfirm(null);showToast('Casos liquidados ✓');
