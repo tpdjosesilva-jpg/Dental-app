@@ -363,8 +363,8 @@ const App = ({ user, onSignOut }) => {
       const cSvcs=rSvcs.data||[];
       const cCases=rCases.data||[];
       const cloudEmpty=!cInfo&&cClients.length===0&&cSvcs.length===0&&cCases.length===0;
-      const hasLocal=cases.length>0||clients.length>1||(clients[0]&&clients[0].name!=='Clínica Dental Pro')||localStorage.getItem('studio_info')!==null;
-      if(cloudEmpty&&hasLocal){
+      const hasRealLocal=cases.length>0||clients.length>1||(clients[0]&&clients[0].name!=='Clínica Dental Pro');
+      if((cCases.length===0&&cases.length>0)||(cloudEmpty&&hasRealLocal)){
         await dbUploadAll(user.id,clients,cases,services,labInfo);
         setSyncStatus('synced');
         showToast('Datos locales respaldados en la nube ✓');
@@ -380,7 +380,6 @@ const App = ({ user, onSignOut }) => {
         setSyncStatus('synced');
         if(manual) showToast('Sincronizado ✓');
       } else {
-        await dbUploadAll(user.id,clients,cases,services,labInfo);
         setSyncStatus('synced');
         if(manual) showToast('Sincronizado ✓');
       }
