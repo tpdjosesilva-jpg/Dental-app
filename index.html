@@ -153,36 +153,40 @@ const rowToCase = (r) => ({
 });
 
 async function dbUploadAll(userId, clientsList, casesList, servicesMap, labObj) {
-  await sb.from('studio_info').upsert({
+  const { error: e1 } = await sb.from('studio_info').upsert({
     user_id: userId,
     name: labObj?.name || 'Studio Dental Elite',
     phone: labObj?.phone || '',
     address: labObj?.address || '',
     updated_at: new Date().toISOString()
   });
+  if (e1) throw e1;
   if (clientsList.length > 0) {
-    await sb.from('studio_clients').upsert(
+    const { error: e2 } = await sb.from('studio_clients').upsert(
       clientsList.map(cl => ({
         id: String(cl.id),
         user_id: userId,
-        name: cl.name,
+        name: cl.name || 'Clínica',
         case_counter: Number(cl.caseCounter) || 0
       }))
     );
+    if (e2) throw e2;
   }
   const svcEntries = Object.entries(servicesMap || {});
   if (svcEntries.length > 0) {
-    await sb.from('studio_services').upsert(
+    const { error: e3 } = await sb.from('studio_services').upsert(
       svcEntries.map(([key, sv]) => ({
         key,
         user_id: userId,
-        label: sv.label,
+        label: sv.label || key,
         price: Number(sv.price) || 0
       }))
     );
+    if (e3) throw e3;
   }
   if (casesList.length > 0) {
-    await sb.from('studio_cases').upsert(casesList.map(c => caseToRow(c, userId)));
+    const { error: e4 } = await sb.from('studio_cases').upsert(casesList.map(c => caseToRow(c, userId)));
+    if (e4) throw e4;
   }
 }
 
@@ -317,6 +321,7 @@ const ActivityChart = ({cases, title="Actividad del mes"}) => {
 
 const App = ({ user, onSignOut }) => {
   const [syncStatus,setSyncStatus]=useState('syncing');
+  const [syncError,setSyncError]=useState('');
   const [bioEnabled,setBioEnabled]=useState(()=>Boolean(user?.id&&localStorage.getItem(getBioKey(user.id))));
   const labTimerRef=useRef(null);
   const cloudReadyRef=useRef(false);
@@ -351,6 +356,7 @@ const App = ({ user, onSignOut }) => {
     if(!manual&&now-lastSyncRef.current<4000) return;
     lastSyncRef.current=now;
     setSyncStatus('syncing');
+    setSyncError('');
     try{
       const [rInfo,rClients,rSvcs,rCases]=await Promise.all([
         sb.from('studio_info').select('*').eq('user_id',user.id).maybeSingle(),
@@ -358,6 +364,10 @@ const App = ({ user, onSignOut }) => {
         sb.from('studio_services').select('*').eq('user_id',user.id),
         sb.from('studio_cases').select('*').eq('user_id',user.id)
       ]);
+      if(rInfo.error) throw rInfo.error;
+      if(rClients.error) throw rClients.error;
+      if(rSvcs.error) throw rSvcs.error;
+      if(rCases.error) throw rCases.error;
       const cInfo=rInfo.data;
       const cClients=rClients.data||[];
       const cSvcs=rSvcs.data||[];
@@ -387,6 +397,7 @@ const App = ({ user, onSignOut }) => {
     }catch(err){
       console.error('Supabase sync error:',err);
       setSyncStatus('error');
+      setSyncError(err?.message||'Error de conexión');
       if(manual) showToast('Error al sincronizar');
     }
   };
@@ -1475,9 +1486,10 @@ const App = ({ user, onSignOut }) => {
                       {syncStatus==='syncing'?'Sincronizando…':syncStatus==='error'?'Sin conexión':'Sincronizado'}
                     </span>
                   </div>
-                  <button className="btn-ghost" onClick={async()=>{setSyncStatus('syncing');try{await dbUploadAll(user.id,clients,cases,services,labInfo);setSyncStatus('synced');showToast('Respaldo subido a la nube ✓');}catch(_){setSyncStatus('error');showToast('Error al sincronizar');}}} style={{padding:'12px 16px',fontSize:11}}>
-                    Subir datos locales a la nube
+                  <button className="btn-ghost" onClick={async()=>{setSyncStatus('syncing');setSyncError('');try{await dbUploadAll(user.id,clients,cases,services,labInfo);setSyncStatus('synced');showToast(`Subidos ${cases.length} casos ✓`);}catch(err){setSyncStatus('error');setSyncError(err?.message||'Error al subir');showToast('Error al sincronizar');}}} style={{padding:'12px 16px',fontSize:11}}>
+                    Subir datos locales a la nube ({cases.length} casos)
                   </button>
+                  {syncError&&<p style={{fontSize:11,color:'var(--danger)',lineHeight:1.4}}>{syncError}</p>}
                   {isBioSupported()&&(
                     <button className="btn-ghost" onClick={async()=>{
                       if(bioEnabled){
