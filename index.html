@@ -123,7 +123,14 @@ const caseToRow = (c, userId) => ({
   billed: Boolean(c.billed),
   date: c.date || '',
   full_date: c.fullDate || '',
-  extra: { clientName: c.clientName || '', typeLabel: c.typeLabel || '' }
+  extra: {
+    clientName: c.clientName || '',
+    typeLabel: c.typeLabel || '',
+    paidDate: c.paidDate || null,
+    paidDateLabel: c.paidDateLabel || null,
+    folio: c.folio || null,
+    folioNum: c.folioNum || null
+  }
 });
 
 const rowToCase = (r) => ({
@@ -138,7 +145,11 @@ const rowToCase = (r) => ({
   price: Number(r.total) || 0,
   date: r.date || '',
   fullDate: r.full_date || '',
-  billed: Boolean(r.billed)
+  billed: Boolean(r.billed),
+  paidDate: r.extra?.paidDate || null,
+  paidDateLabel: r.extra?.paidDateLabel || null,
+  folio: r.extra?.folio || null,
+  folioNum: r.extra?.folioNum || null
 });
 
 async function dbUploadAll(userId, clientsList, casesList, servicesMap, labObj) {
@@ -438,11 +449,22 @@ const App = ({ user, onSignOut }) => {
     return `Caso ${clientCases.length+1}`;
   },[newCaseClient,cases]);
 
+  // Siguiente folio de corte (#001, #002...)
+  const nextFolioNum=useMemo(()=>
+    cases.reduce((mx,c)=>Math.max(mx,Number(c.folioNum)||0),0)+1
+  ,[cases]);
+  const nextFolio=`#${String(nextFolioNum).padStart(3,'0')}`;
+
   // Estadísticas mensuales
   const monthlyStats=useMemo(()=>{
     const [y,m]=statsMonth.split('-').map(Number);
     const filtered=cases.filter(c=>{
       const d=new Date(c.fullDate);
+      return d.getFullYear()===y&&d.getMonth()+1===m;
+    });
+    const collected=cases.filter(c=>{
+      if(!c.billed) return false;
+      const d=new Date(c.paidDate||c.fullDate);
       return d.getFullYear()===y&&d.getMonth()+1===m;
     });
     // Agrupar por clínica
@@ -468,7 +490,8 @@ const App = ({ user, onSignOut }) => {
     return {
       filtered,
       total:filtered.reduce((a,c)=>a+c.price,0),
-      billed:filtered.filter(c=>c.billed).reduce((a,c)=>a+c.price,0),
+      billed:collected.reduce((a,c)=>a+c.price,0),
+      billedCount:collected.length,
       pending:filtered.filter(c=>!c.billed).reduce((a,c)=>a+c.price,0),
       count:filtered.length,
       byClient:Object.values(byClient),
@@ -601,7 +624,7 @@ const App = ({ user, onSignOut }) => {
       if(info) doc.text(info,15,27);
       doc.setDrawColor(...GOLD);doc.setLineWidth(0.4);doc.line(15,33,195,33);
       doc.setFontSize(8);doc.setTextColor(...MUTED);
-      doc.text('ESTADO DE CUENTA',15,40);
+      doc.text(`ESTADO DE CUENTA  •  FOLIO ${nextFolio}`,15,40);
       doc.text(`Emisión: ${new Date().toLocaleDateString('es-ES')}`,195,40,{align:'right'});
 
       // Client box
@@ -1211,17 +1234,20 @@ const App = ({ user, onSignOut }) => {
                       </div>
                       <button className="btn-gold"
                         onClick={()=>setConfirm({
-                          msg:'¿Liquidar casos seleccionados?',
-                          sub:`Se marcarán ${selectedCaseIds.size} caso${selectedCaseIds.size!==1?'s':''} como cobrados.`,
+                          msg:`¿Liquidar con folio ${nextFolio}?`,
+                          sub:`Se marcarán ${selectedCaseIds.size} caso${selectedCaseIds.size!==1?'s':''} como cobrados hoy.`,
                           onConfirm:()=>{
                             const ids=new Set(billingItems.map(c=>c.id));
-                            setCases(prev=>prev.map(c=>ids.has(c.id)?{...c,billed:true}:c));
+                            const nowIso=new Date().toISOString();
+                            const nowLbl=new Date().toLocaleDateString('es-ES');
+                            const updatedList=cases.map(c=>ids.has(c.id)?{...c,billed:true,paidDate:nowIso,paidDateLabel:nowLbl,folio:nextFolio,folioNum:nextFolioNum}:c);
+                            setCases(updatedList);
                             if(user?.id){
-                              const strIds=Array.from(ids).map(String);
-                              safeSync(sb.from('studio_cases').update({billed:true}).eq('user_id',user.id).in('id',strIds));
+                              const settledRows=updatedList.filter(c=>ids.has(c.id)).map(c=>caseToRow(c,user.id));
+                              if(settledRows.length>0) safeSync(sb.from('studio_cases').upsert(settledRows));
                             }
                             setBillClient('');setSelectedCaseIds(new Set());
-                            setConfirm(null);showToast('Casos liquidados ✓');
+                            setConfirm(null);showToast(`Liquidado ${nextFolio} ✓`);
                           }
                         })}
                         style={{display:'flex',alignItems:'center',justifyContent:'center',gap:8,padding:'16px 12px',borderRadius:16}}>
@@ -1262,7 +1288,7 @@ const App = ({ user, onSignOut }) => {
               <div className="card" style={{padding:16}}>
                 <p className="section-label" style={{marginBottom:6,color:'var(--success)'}}>Cobrado</p>
                 <p style={{fontFamily:'Montserrat',fontSize:24,fontWeight:700,color:'var(--success)',lineHeight:1}}>${monthlyStats.billed.toFixed(0)}</p>
-                <p style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>{monthlyStats.filtered.filter(c=>c.billed).length} liquidados</p>
+                <p style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>{monthlyStats.billedCount} liquidados</p>
               </div>
               <div className="card" style={{padding:16}}>
                 <p className="section-label" style={{marginBottom:6}}>Promedio/caso</p>
@@ -1364,7 +1390,7 @@ const App = ({ user, onSignOut }) => {
                   <div className={c.billed?'dot-paid':'dot-pending'} style={{marginTop:4}}/>
                   <div style={{flex:1,minWidth:0}}>
                     <p style={{fontWeight:600,fontSize:13,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{c.title}</p>
-                    <p style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>{c.clientName} · {c.typeLabel} · {c.date}</p>
+                    <p style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>{c.clientName} · {c.typeLabel} · {c.date}{c.billed&&c.folio?` · ${c.folio}`:''}{c.billed&&c.paidDateLabel?` (${c.paidDateLabel})`:''}</p>
                     {c.notes&&<p style={{fontSize:10,color:'var(--text-muted)',marginTop:2,fontStyle:'italic',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>"{c.notes}"</p>}
                   </div>
                   <div style={{display:'flex',alignItems:'center',gap:6,flexShrink:0}}>
