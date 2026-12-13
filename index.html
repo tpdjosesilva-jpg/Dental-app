@@ -114,12 +114,13 @@ const DEFAULT_LAB_INFO = {
   email: 'jose@exodesignglobal.com',
   website: 'exodesignglobal.com',
   terms: 'Net 15',
-  bankInfo: '[Pending — Bank Opening Next Week]'
+  bankInfo: ''
 };
 
 function normalizeLabInfo(raw) {
   const base = raw && typeof raw === 'object' ? raw : {};
   const isLegacy = !base.name || base.name === 'Studio Dental Elite' || base.name === 'EXO DESIGN GLOBAL LLC';
+  const rawBank = (base.bankInfo || '').trim();
   return {
     name: isLegacy ? DEFAULT_LAB_INFO.name : base.name,
     subtitle: base.subtitle || DEFAULT_LAB_INFO.subtitle,
@@ -128,7 +129,7 @@ function normalizeLabInfo(raw) {
     email: base.email || DEFAULT_LAB_INFO.email,
     website: base.website || DEFAULT_LAB_INFO.website,
     terms: base.terms || DEFAULT_LAB_INFO.terms,
-    bankInfo: base.bankInfo || DEFAULT_LAB_INFO.bankInfo
+    bankInfo: rawBank.includes('Pending') ? '' : rawBank
   };
 }
 
@@ -853,6 +854,7 @@ const App = ({ user, onSignOut }) => {
       }
 
       // Payment Instructions (Left)
+      const hasBank=Boolean(lab.bankInfo&&lab.bankInfo.trim()&&!lab.bankInfo.includes('Pending'));
       doc.setFillColor(...CREAM);doc.setDrawColor(...CREAM_B);doc.setLineWidth(0.35);
       doc.roundedRect(15,Y,105,34,2.5,2.5,'FD');
       doc.setFont('helvetica','bold');doc.setFontSize(7.8);doc.setTextColor(168,125,40);
@@ -860,13 +862,21 @@ const App = ({ user, onSignOut }) => {
       doc.setFont('helvetica','bold');doc.setFontSize(8);doc.setTextColor(...DARK);
       doc.text('Beneficiary:',20,Y+14);
       doc.text('Methods:',20,Y+19.5);
-      doc.text('Bank / Routing / Account:',20,Y+25);
-      doc.text('Memo:',20,Y+30.5);
+      if(hasBank){
+        doc.text('Bank / Routing / Account:',20,Y+25);
+        doc.text('Memo:',20,Y+30.5);
+      } else {
+        doc.text('Memo:',20,Y+25.5);
+      }
       doc.setFont('helvetica','normal');doc.setTextColor(65,65,72);
       doc.text(lab.name.toUpperCase(),37.5,Y+14);
       doc.text('Zelle · ACH · Wire Transfer',34,Y+19.5);
-      doc.text(doc.splitTextToSize(lab.bankInfo||'[Pending — Bank Opening Next Week]',60)[0],57,Y+25);
-      doc.text(`Please include ${invNo} on payment`,30,Y+30.5);
+      if(hasBank){
+        doc.text(doc.splitTextToSize(lab.bankInfo.trim(),60)[0],57,Y+25);
+        doc.text(`Please include ${invNo} on payment`,30,Y+30.5);
+      } else {
+        doc.text(`Please include ${invNo} on payment`,30,Y+25.5);
+      }
 
       // Summary Totals Box (Right)
       doc.setFillColor(...LIGHT_BG);doc.setDrawColor(...BORDER);doc.setLineWidth(0.3);
