@@ -160,21 +160,9 @@ function formatCaseRef(title) {
   return t.toUpperCase() || 'CASE';
 }
 
-function anonymizePatientRef(notes) {
+function formatPatientName(notes) {
   const n = (notes || '').trim();
-  if (!n) return 'Case —';
-  if (/^case\s+[A-Z]\./i.test(n)) return n;
-  const parts = n.split(/\s*[—\-\(,]\s*/);
-  const namePart = (parts[0] || '').trim();
-  const restPart = parts.slice(1).join(' — ').replace(/\)$/, '').trim();
-  const words = namePart.split(/\s+/).filter(Boolean);
-  const initials = words.length > 0
-    ? words.slice(0, 2).map(w => w[0].toUpperCase() + '.').join('')
-    : '';
-  const unitMatch = !restPart ? n.match(/(\d+\s*units?|upper|lower(?:\s+\d+)?)/i) : null;
-  const detail = restPart || (unitMatch ? unitMatch[1] : '');
-  if (!initials) return detail ? `Case — ${detail}` : 'Case —';
-  return detail ? `Case ${initials} — ${detail}` : `Case ${initials}`;
+  return n || '—';
 }
 
 const SUPABASE_URL = 'https://qpkrahtvlgvpualvwxlc.supabase.co';
@@ -793,7 +781,7 @@ const App = ({ user, onSignOut }) => {
         {label:'DATE',               x:15,  w:26, align:'left'},
         {label:'CASE REF',           x:41,  w:26, align:'left'},
         {label:'SERVICE',            x:67,  w:40, align:'left'},
-        {label:'PATIENT REF (HIPAA)',x:107, w:50, align:'left'},
+        {label:'PATIENT',            x:107, w:50, align:'left'},
         {label:'QTY',                x:157, w:14, align:'center'},
         {label:'AMOUNT',             x:171, w:24, align:'right'},
       ];
@@ -813,7 +801,11 @@ const App = ({ user, onSignOut }) => {
       drawTableHead();
 
       billingItems.forEach((c,i)=>{
-        if(Y+ROW_H>268){
+        doc.setFont('helvetica','normal');
+        doc.setFontSize(8);
+        const patientLines=doc.splitTextToSize(formatPatientName(c.notes),cols[3].w-3.5).slice(0,2);
+        const rowH=patientLines.length>1?13:ROW_H;
+        if(Y+rowH>268){
           drawFooter();
           doc.addPage();
           drawHeader();
@@ -822,13 +814,13 @@ const App = ({ user, onSignOut }) => {
         }
         if(i%2===1){
           doc.setFillColor(249,249,251);
-          doc.rect(startX,Y,tableW,ROW_H,'F');
+          doc.rect(startX,Y,tableW,rowH,'F');
         }
         const rowData=[
           {text:formatInvoiceDate(c.fullDate||c.date),col:cols[0],color:GRAY,bold:false},
           {text:formatCaseRef(c.title),col:cols[1],color:DARK,bold:true},
           {text:translateServiceEn(c.typeLabel,c.typeKey),col:cols[2],color:DARK,bold:false},
-          {text:anonymizePatientRef(c.notes),col:cols[3],color:GRAY,bold:false},
+          {lines:patientLines,col:cols[3],color:DARK,bold:false},
           {text:String(c.quantity||1),col:cols[4],color:DARK,bold:false},
           {text:`$${Number(c.price).toFixed(2)}`,col:cols[5],color:DARK,bold:false},
         ];
@@ -836,13 +828,19 @@ const App = ({ user, onSignOut }) => {
           doc.setFont('helvetica',cell.bold?'bold':'normal');
           doc.setFontSize(8);doc.setTextColor(...cell.color);
           const maxW=cell.col.w-3.5;
-          const txt=doc.splitTextToSize(cell.text,maxW)[0]||'';
           const tx=cell.col.align==='right'?cell.col.x+cell.col.w-2:cell.col.align==='center'?cell.col.x+cell.col.w/2:cell.col.x+2.5;
-          doc.text(txt,tx,Y+6,{align:cell.col.align==='center'?'center':cell.col.align==='right'?'right':'left'});
+          const alignOpt={align:cell.col.align==='center'?'center':cell.col.align==='right'?'right':'left'};
+          if(cell.lines&&cell.lines.length>1){
+            doc.text(cell.lines[0],tx,Y+5,alignOpt);
+            doc.text(cell.lines[1],tx,Y+9.2,alignOpt);
+          } else {
+            const txt=(cell.lines?cell.lines[0]:doc.splitTextToSize(cell.text,maxW)[0])||'';
+            doc.text(txt,tx,Y+(rowH>ROW_H?7.1:6),alignOpt);
+          }
         });
         doc.setDrawColor(...BORDER);doc.setLineWidth(0.2);
-        doc.line(startX,Y+ROW_H,startX+tableW,Y+ROW_H);
-        Y+=ROW_H;
+        doc.line(startX,Y+rowH,startX+tableW,Y+rowH);
+        Y+=rowH;
       });
 
       Y+=12;
