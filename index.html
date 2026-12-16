@@ -401,6 +401,9 @@ const App = ({ user, onSignOut }) => {
   const [editService,setEditService]=useState(null);
   const [editClient,setEditClient]=useState(null);
   const [editCase,setEditCase]=useState(null);
+  const [editBilled,setEditBilled]=useState(false);
+  const [histStatus,setHistStatus]=useState('all');
+  const [showPaidInBilling,setShowPaidInBilling]=useState(false);
   const [newCaseClient,setNewCaseClient]=useState('');
   const [statsMonth,setStatsMonth]=useState(()=>{const n=new Date();return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}`;});
 
@@ -528,6 +531,11 @@ const App = ({ user, onSignOut }) => {
          .sort((a,b)=>new Date(a.fullDate)-new Date(b.fullDate))
   ,[cases,billClient]);
 
+  const paidBillingItems=useMemo(()=>
+    cases.filter(c=>c.clientId===billClient&&c.billed)
+         .sort((a,b)=>new Date(b.paidDate||b.fullDate||0)-new Date(a.paidDate||a.fullDate||0))
+  ,[cases,billClient]);
+
   const billingItems=useMemo(()=>
     allBillingItems.filter(c=>selectedCaseIds.has(c.id))
   ,[allBillingItems,selectedCaseIds]);
@@ -628,6 +636,62 @@ const App = ({ user, onSignOut }) => {
 
   const deleteCase=id=>setConfirm({msg:'¿Eliminar este caso?',onConfirm:()=>{setCases(prev=>prev.filter(c=>c.id!==id));if(user?.id){safeSync(sb.from('studio_cases').delete().eq('user_id',user.id).eq('id',String(id)));}setConfirm(null);showToast('Eliminado');}});
 
+  const toInputDate=c=>{
+    if(c?.fullDate){
+      const d=new Date(c.fullDate);
+      if(!isNaN(d.getTime())) return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    }
+    if(c?.date&&c.date.includes('/')){
+      const [dd,mm,yyyy]=c.date.split('/');
+      if(dd&&mm&&yyyy) return `${yyyy}-${String(mm).padStart(2,'0')}-${String(dd).padStart(2,'0')}`;
+    }
+    const n=new Date();
+    return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
+  };
+
+  const openEditCase=c=>{
+    setEditBilled(Boolean(c.billed));
+    setEditCase(c);
+  };
+
+  const unmarkCasePaid=(targetCase,autoSelect=false)=>{
+    const updatedObj={...targetCase,billed:false,paidDate:null,paidDateLabel:null,folio:null,folioNum:null};
+    setCases(prev=>prev.map(c=>c.id===targetCase.id?updatedObj:c));
+    if(user?.id) safeSync(sb.from('studio_cases').upsert(caseToRow(updatedObj,user.id)));
+    if(autoSelect){
+      setSelectedCaseIds(prev=>{const next=new Set(prev);next.add(targetCase.id);return next;});
+    }
+    showToast('Pasado a pendiente ✓');
+  };
+
+  const toggleCasePaidConfirm=targetCase=>{
+    if(targetCase.billed){
+      setConfirm({
+        msg:'¿Desmarcar como cobrado?',
+        sub:`"${targetCase.title}" volverá a aparecer como pendiente en Cobros para incluirlo en un nuevo Invoice.`,
+        onConfirm:()=>{
+          unmarkCasePaid(targetCase,billClient===targetCase.clientId);
+          setConfirm(null);
+        }
+      });
+    } else {
+      setConfirm({
+        msg:'¿Marcar como cobrado?',
+        sub:`"${targetCase.title}" pasará a estado cobrado.`,
+        onConfirm:()=>{
+          const nowIso=new Date().toISOString();
+          const nowLbl=new Date().toLocaleDateString('es-ES');
+          const updatedObj={...targetCase,billed:true,paidDate:nowIso,paidDateLabel:nowLbl};
+          setCases(prev=>prev.map(c=>c.id===targetCase.id?updatedObj:c));
+          if(user?.id) safeSync(sb.from('studio_cases').upsert(caseToRow(updatedObj,user.id)));
+          setSelectedCaseIds(prev=>{const next=new Set(prev);next.delete(targetCase.id);return next;});
+          setConfirm(null);
+          showToast('Marcado como cobrado ✓');
+        }
+      });
+    }
+  };
+
   const handleEditCase=e=>{
     e.preventDefault();
     const f=e.target;
@@ -635,13 +699,51 @@ const App = ({ user, onSignOut }) => {
     const notes=f.notes.value.trim();
     const ty=f.type?.value;
     const newQty=parseInt(f.qty.value)||1;
+    const newClientId=f.client?.value||editCase.clientId;
+    const newClientName=clients.find(c=>c.id===newClientId)?.name||editCase.clientName;
+    const rawDate=f.caseDate?.value||'';
     if(!title) return;
     const sv=ty&&services[ty] ? services[ty] : {label:editCase.typeLabel, price:editCase.price/editCase.quantity};
     const key=ty||editCase.typeKey;
-    const updatedObj={...editCase, title, notes, typeKey:key, typeLabel:sv.label, quantity:newQty, price:sv.price*newQty};
+    let nextDate=editCase.date;
+    let nextFullDate=editCase.fullDate;
+    if(rawDate&&rawDate!==toInputDate(editCase)){
+      const parsed=new Date(`${rawDate}T12:00:00`);
+      if(!isNaN(parsed.getTime())){
+        nextDate=parsed.toLocaleDateString('es-ES');
+        nextFullDate=parsed.toISOString();
+      }
+    }
+    let billingFields={};
+    if(!editBilled){
+      billingFields={billed:false,paidDate:null,paidDateLabel:null,folio:null,folioNum:null};
+    } else if(!editCase.billed){
+      billingFields={billed:true,paidDate:new Date().toISOString(),paidDateLabel:new Date().toLocaleDateString('es-ES')};
+    } else {
+      billingFields={billed:true,paidDate:editCase.paidDate||null,paidDateLabel:editCase.paidDateLabel||null,folio:editCase.folio||null,folioNum:editCase.folioNum||null};
+    }
+    const updatedObj={
+      ...editCase,
+      clientId:newClientId,
+      clientName:newClientName,
+      title,
+      notes,
+      typeKey:key,
+      typeLabel:sv.label,
+      quantity:newQty,
+      price:sv.price*newQty,
+      date:nextDate,
+      fullDate:nextFullDate,
+      ...billingFields
+    };
     setCases(prev=>prev.map(c=>c.id===editCase.id?updatedObj:c));
     if(user?.id) safeSync(sb.from('studio_cases').upsert(caseToRow(updatedObj,user.id)));
-    showToast('Caso actualizado ✓');
+    if(editBilled){
+      setSelectedCaseIds(prev=>{const next=new Set(prev);next.delete(editCase.id);return next;});
+    } else if(editCase.billed&&billClient===newClientId){
+      setSelectedCaseIds(prev=>{const next=new Set(prev);next.add(editCase.id);return next;});
+    }
+    showToast(!editBilled&&editCase.billed?'Caso editado y pasado a pendiente ✓':'Caso actualizado ✓');
     setEditCase(null);
   };
 
@@ -1044,9 +1146,11 @@ const App = ({ user, onSignOut }) => {
   const filteredCases=useMemo(()=>{
     let list=cases;
     if(histFilter) list=list.filter(c=>c.clientId===histFilter);
+    if(histStatus==='pending') list=list.filter(c=>!c.billed);
+    if(histStatus==='paid') list=list.filter(c=>c.billed);
     if(search) list=list.filter(c=>c.title.toLowerCase().includes(search.toLowerCase())||(c.notes||'').toLowerCase().includes(search.toLowerCase()));
     return list;
-  },[cases,search,histFilter]);
+  },[cases,search,histFilter,histStatus]);
 
   const S={flex:'display:flex'};
 
@@ -1094,18 +1198,55 @@ const App = ({ user, onSignOut }) => {
       {/* Edit case modal */}
       {editCase&&(
         <div className="modal-overlay anim-in" onClick={()=>setEditCase(null)}>
-          <div className="modal-sheet" onClick={e=>e.stopPropagation()} style={{maxHeight:'85vh',overflowY:'auto'}}>
+          <div className="modal-sheet" onClick={e=>e.stopPropagation()} style={{maxHeight:'88vh',overflowY:'auto'}}>
             <div className="modal-handle"/>
             <p style={{fontFamily:'Montserrat',fontSize:22,fontWeight:600,marginBottom:4}}>Editar caso</p>
-            <p style={{fontSize:11,color:'var(--text-muted)',marginBottom:20}}>{editCase.clientName} · {editCase.date}</p>
-            <form onSubmit={handleEditCase} style={{display:'flex',flexDirection:'column',gap:14}}>
+            <p style={{fontSize:11,color:'var(--text-muted)',marginBottom:18}}>
+              {editCase.clientName} · {editCase.date}
+              {editCase.billed&&editCase.folio?` · Liquidado en ${editCase.folio}`:''}
+            </p>
+            <form key={editCase.id} onSubmit={handleEditCase} style={{display:'flex',flexDirection:'column',gap:14}}>
+              <div>
+                <p className="section-label" style={{marginBottom:8}}>Estado de cobro</p>
+                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,background:'var(--surface2)',padding:4,borderRadius:12,border:'1px solid var(--border)'}}>
+                  <button type="button" onClick={()=>setEditBilled(false)}
+                    style={{padding:'10px 12px',borderRadius:9,border:'none',cursor:'pointer',fontSize:11,fontWeight:700,letterSpacing:'0.08em',textTransform:'uppercase',transition:'all 0.2s',
+                      background:!editBilled?'rgba(224,154,74,0.18)':'transparent',
+                      color:!editBilled?'#e09a4a':'var(--text-muted)',
+                      boxShadow:!editBilled?'inset 0 0 0 1px rgba(224,154,74,0.45)':'none'}}>
+                    Pendiente
+                  </button>
+                  <button type="button" onClick={()=>setEditBilled(true)}
+                    style={{padding:'10px 12px',borderRadius:9,border:'none',cursor:'pointer',fontSize:11,fontWeight:700,letterSpacing:'0.08em',textTransform:'uppercase',transition:'all 0.2s',
+                      background:editBilled?'rgba(92,184,138,0.18)':'transparent',
+                      color:editBilled?'var(--success)':'var(--text-muted)',
+                      boxShadow:editBilled?'inset 0 0 0 1px rgba(92,184,138,0.45)':'none'}}>
+                    Cobrado
+                  </button>
+                </div>
+                {editCase.billed&&!editBilled&&(
+                  <p style={{fontSize:10,color:'var(--gold)',marginTop:6}}>Al guardar, este caso volverá a Cobros para incluirlo en un nuevo Invoice.</p>
+                )}
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'1.2fr 1fr',gap:10}}>
+                <div>
+                  <p className="section-label" style={{marginBottom:8}}>Clínica</p>
+                  <select name="client" className="inp" defaultValue={editCase.clientId}>
+                    {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <p className="section-label" style={{marginBottom:8}}>Fecha</p>
+                  <input type="date" name="caseDate" className="inp" defaultValue={toInputDate(editCase)} style={{colorScheme:'dark'}}/>
+                </div>
+              </div>
               <div>
                 <p className="section-label" style={{marginBottom:8}}>Referencia</p>
                 <input name="title" className="inp" defaultValue={editCase.title} required/>
               </div>
               <div>
-                <p className="section-label" style={{marginBottom:8}}>Nota <span style={{color:'var(--text-dim)',fontWeight:400,letterSpacing:0,textTransform:'none',fontSize:10}}>(opcional)</span></p>
-                <textarea name="notes" className="inp" rows={3} defaultValue={editCase.notes||''} placeholder="Observaciones, materiales, urgencia…"/>
+                <p className="section-label" style={{marginBottom:8}}>Paciente / Nota <span style={{color:'var(--text-dim)',fontWeight:400,letterSpacing:0,textTransform:'none',fontSize:10}}>(opcional)</span></p>
+                <textarea name="notes" className="inp" rows={2} defaultValue={editCase.notes||''} placeholder="Nombre del paciente, observaciones…"/>
               </div>
               <div>
                 <p className="section-label" style={{marginBottom:10}}>Tipo de servicio</p>
@@ -1342,6 +1483,10 @@ const App = ({ user, onSignOut }) => {
                               {c.notes&&<p style={{fontSize:10,color:'var(--text-muted)',fontStyle:'italic',marginTop:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>"{c.notes}"</p>}
                             </div>
                             <p style={{fontFamily:'Montserrat',fontSize:17,fontWeight:600,color:sel?'var(--gold)':'var(--text-muted)',flexShrink:0}}>${c.price}</p>
+                            <button type="button" title="Editar caso" onClick={e=>{e.stopPropagation();openEditCase(c);}}
+                              style={{padding:6,color:'var(--text-muted)',background:'none',border:'none',cursor:'pointer',borderRadius:8,flexShrink:0}}>
+                              <Ic n="Edit" size={14}/>
+                            </button>
                           </div>
                         );
                       })}
@@ -1403,6 +1548,46 @@ const App = ({ user, onSignOut }) => {
                       </button>
                     </div>
                   </>
+                )}
+
+                {paidBillingItems.length>0&&(
+                  <div className="card" style={{padding:16}}>
+                    <button type="button" onClick={()=>setShowPaidInBilling(v=>!v)}
+                      style={{width:'100%',display:'flex',justifyContent:'space-between',alignItems:'center',background:'none',border:'none',color:'var(--text)',cursor:'pointer',padding:0}}>
+                      <div style={{textAlign:'left'}}>
+                        <p className="section-label" style={{color:'var(--success)'}}>Casos ya cobrados ({paidBillingItems.length})</p>
+                        <p style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>Desmarca o edita casos pagados para agregarlos a un nuevo Invoice</p>
+                      </div>
+                      <span style={{fontSize:11,fontWeight:700,color:'var(--gold)',background:'var(--surface2)',border:'1px solid var(--border)',borderRadius:8,padding:'5px 10px',flexShrink:0,marginLeft:8}}>
+                        {showPaidInBilling?'Ocultar':'Ver'}
+                      </span>
+                    </button>
+                    {showPaidInBilling&&(
+                      <div style={{display:'flex',flexDirection:'column',gap:6,marginTop:12,paddingTop:12,borderTop:'1px solid var(--border)'}}>
+                        {paidBillingItems.map(c=>(
+                          <div key={c.id} style={{display:'flex',alignItems:'center',gap:10,padding:'10px 12px',borderRadius:12,background:'var(--surface2)',border:'1px solid var(--border)'}}>
+                            <div className="dot-paid"/>
+                            <div style={{flex:1,minWidth:0}}>
+                              <p style={{fontWeight:600,fontSize:13,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{c.title}</p>
+                              <p style={{fontSize:10,color:'var(--text-muted)',marginTop:1}}>
+                                {c.typeLabel} · {c.date}{c.folio?` · ${c.folio}`:''}
+                              </p>
+                              {c.notes&&<p style={{fontSize:10,color:'var(--text-muted)',fontStyle:'italic',marginTop:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>"{c.notes}"</p>}
+                            </div>
+                            <p style={{fontFamily:'Montserrat',fontSize:15,fontWeight:600,color:'var(--text-muted)',flexShrink:0}}>${c.price}</p>
+                            <button type="button" title="Editar caso" onClick={()=>openEditCase(c)}
+                              style={{padding:6,color:'var(--text-muted)',background:'none',border:'none',cursor:'pointer',borderRadius:8,flexShrink:0}}>
+                              <Ic n="Edit" size={14}/>
+                            </button>
+                            <button type="button" onClick={()=>unmarkCasePaid(c,true)}
+                              style={{fontSize:10,fontWeight:700,letterSpacing:'0.06em',textTransform:'uppercase',color:'#e09a4a',background:'rgba(224,154,74,0.12)',border:'1px solid rgba(224,154,74,0.35)',borderRadius:8,padding:'6px 9px',cursor:'pointer',flexShrink:0}}>
+                              Desmarcar
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </>
             )}
@@ -1530,6 +1715,16 @@ const App = ({ user, onSignOut }) => {
               <option value="">Todas las clínicas</option>
               {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
+            <div style={{display:'flex',gap:6,background:'var(--surface)',borderRadius:12,padding:4,border:'1px solid var(--border)'}}>
+              {[{id:'all',label:'Todos'},{id:'pending',label:'Pendientes'},{id:'paid',label:'Cobrados'}].map(st=>(
+                <button key={st.id} type="button" onClick={()=>setHistStatus(st.id)}
+                  style={{flex:1,padding:'8px 6px',borderRadius:9,border:'none',cursor:'pointer',fontSize:11,fontWeight:600,letterSpacing:'0.04em',transition:'all 0.2s',
+                    background:histStatus===st.id?'var(--gold)':'transparent',
+                    color:histStatus===st.id?'#0c0c0e':'var(--text-muted)'}}>
+                  {st.label}
+                </button>
+              ))}
+            </div>
             <div className="scroll-list" style={{display:'flex',flexDirection:'column',gap:8}}>
               {filteredCases.length===0&&<div className="card" style={{padding:32,textAlign:'center'}}><p style={{color:'var(--text-muted)',fontSize:13}}>Sin resultados</p></div>}
               {filteredCases.map(c=>(
@@ -1543,9 +1738,14 @@ const App = ({ user, onSignOut }) => {
                   <div style={{display:'flex',alignItems:'center',gap:6,flexShrink:0}}>
                     <div style={{textAlign:'right'}}>
                       <p style={{fontFamily:'Montserrat',fontSize:17,fontWeight:600,color:'var(--gold)'}}>${c.price}</p>
-                      <span className={`tag ${c.billed?'tag-paid':'tag-pending'}`}>{c.billed?'Cobrado':'Pendiente'}</span>
+                      <button type="button" title={c.billed?'Toca para desmarcar como cobrado':'Toca para marcar como cobrado'}
+                        onClick={()=>toggleCasePaidConfirm(c)}
+                        className={`tag ${c.billed?'tag-paid':'tag-pending'}`}
+                        style={{border:'none',cursor:'pointer'}}>
+                        {c.billed?'Cobrado ↺':'Pendiente'}
+                      </button>
                     </div>
-                    <button onClick={()=>setEditCase(c)} style={{padding:8,color:'var(--text-muted)',background:'none',border:'none',cursor:'pointer',borderRadius:8,transition:'color 0.2s'}}
+                    <button onClick={()=>openEditCase(c)} style={{padding:8,color:'var(--text-muted)',background:'none',border:'none',cursor:'pointer',borderRadius:8,transition:'color 0.2s'}}
                       onMouseOver={e=>e.currentTarget.style.color='var(--gold)'}
                       onMouseOut={e=>e.currentTarget.style.color='var(--text-muted)'}>
                       <Ic n="Edit" size={15}/>
